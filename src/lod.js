@@ -7,10 +7,30 @@ const at = new WeakMap(), now = new WeakMap(), C = new THREE.Vector3(), V = new 
 export function setLevels(geo, counts, size, seen) { let s = 0; const r = counts.map(c => [s, (s += c, c)]); geo.userData.lod = { r, size, seen }; geo.setDrawRange(0, r[0][1]); return geo; }
 // 每一件的位置和大小只算一次（摆好就不动）；不是一批的每次现算
 function spots(o) { let a = at.get(o); if (a && a.v === o.instanceMatrix.version) return a; a = new Float32Array(o.count * 4); for (let i = 0; i < o.count; i++) { o.getMatrixAt(i, Q); V.setFromMatrixPosition(Q); a.set([V.x, V.y, V.z, Q.getMaxScaleOnAxis()], i * 4); } a.v = o.instanceMatrix.version; at.set(o, a); return a; }
+// 从月洞门飞近长桌时，桌裙的实心前沿挡住了一批菜。取褶边内缩一圈的矩形，
+// 只有整批菜的包围盒投到这个矩形内才跳过。阴影、近景和游戏机位不走这条路。
+const meal = new THREE.Box3();
+function behindSkirt(o, box) {
+  if (!box) return false;
+  for (let i = 0, n = o.isInstancedMesh ? o.count : 1; i < n; i++) {
+    if (o.isInstancedMesh) { o.getMatrixAt(i, Q); Q.premultiply(o.matrixWorld); }
+    const { min, max } = meal.copy(box).applyMatrix4(o.isInstancedMesh ? Q : o.matrixWorld);
+    if (max.z >= 39.8) return false;
+    // 包围盒最靠镜头的一端投影最大，直线再往镜头方向收进矩形里。
+    const k = (C.z - 39.8) / (C.z - max.z), far = (C.z - 41) / (C.z - min.z);
+    if (C.x + (min.x - C.x) * k < -6 || C.x + (max.x - C.x) * k > 6 ||
+        C.y + (min.y - C.y) * (min.y < C.y ? k : far) < -3.8 || C.y + (max.y - C.y) * k > -.26) return false;
+  }
+  return true;
+}
 export function pick(cam, geo, o) {
   const L = geo.userData.lod; if (!L) return; let l = 0;
   if (LOD.on && cam.isPerspectiveCamera) {
-    const e = cam.projectionMatrix.elements[5] / 2, s = L.size; let big = 0; C.setFromMatrixPosition(cam.matrixWorld);
+    // 叼菜特写开着时，先让远处碗碟换一档，给猫头预留面数。
+    const e = cam.projectionMatrix.elements[5] / (cam.userData.tasting ? 2.34 : 2), s = L.size; let big = 0; C.setFromMatrixPosition(cam.matrixWorld);
+    if (L.low && C.z > 55 && C.z < 170 && C.y < -1 && Math.abs(C.x) < 6 && behindSkirt(o, geo.boundingBox)) {
+      geo.setDrawRange(0, 0); if (o.onAfterRender === empty) o.onAfterRender = back; return;
+    }
     if (o.isInstancedMesh) { const a = spots(o), k = o.matrixWorld.getMaxScaleOnAxis(); C.applyMatrix4(Q.copy(o.matrixWorld).invert()); for (let i = 0; i < a.length; i += 4) { const w = a[i + 3] * s; big = Math.max(big, w * e / Math.max(0.05 / k, Math.hypot(a[i] - C.x, a[i + 1] - C.y, a[i + 2] - C.z) - w * 0.5)); } }
     else { const w = o.matrixWorld.getMaxScaleOnAxis() * s; big = w * e / Math.max(0.05, V.setFromMatrixPosition(o.matrixWorld).distanceTo(C) - w * 0.5); }
     const was = now.get(o) || 0; while (l < L.r.length - 1 && big < L.seen[l] * LOD.coarse * (was <= l ? 0.88 : 1)) l++; now.set(o, l);

@@ -1,5 +1,172 @@
-<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no"><title>满汉全席 The Feast</title><meta name="description" content="A 3D browser stealth game set in a stone castle at night. You are a thumb-sized mouse running down a very long banquet table of Chinese dishes to steal the peaches at the far end, while two cats patrol and traps wait. One mistake sends you back to the start. Dark, candlelit, realistic. Chinese and English text. Also: mouse and cat game, Man Han feast, obstacle run."><link rel="icon" href="data:,">
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no"><title>满汉全席 The Feast</title><meta name="description" content="A 3D browser stealth game set in a stone castle at night. You are a thumb-sized mouse running down a very long banquet table of Chinese dishes to steal the peaches at the far end, while two cats patrol and traps wait. You have three lives. Dark, candlelit, realistic. Chinese and English text. Also: mouse and cat game, Man Han feast, obstacle run."><link rel="icon" href="data:,">
 <style>html,body{margin:0;height:100%;background:#1c1410;overflow:hidden;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none}canvas{display:block;position:absolute;inset:0;width:100%;height:100%}#ui{position:absolute;inset:0;pointer-events:none}#cut{position:absolute;inset:0;background:#140d09;opacity:0;pointer-events:none}</style>
 <canvas id="c"></canvas><div id="cut"></div><div id="ui"></div>
+<!-- 首屏不等脚本、字体和模型。失败时保留同一幅图，重试只刷新当前页一次。 -->
+<style>
+/* 不让首屏后面另一套加载动画、画布反复合成。切出首屏的同一帧恢复。 */
+body:has(#opening:not(.out):not([hidden])) :is(#c,#ui){visibility:hidden}
+#opening{position:fixed;inset:0;z-index:12;background:radial-gradient(ellipse at 50% 43%,#412319 0,#231412 40%,#100b0d 95%);display:grid;place-items:center;color:#fff0d4;text-align:center;font-family:"Songti SC","STSong","Noto Serif CJK SC",serif;transition:opacity .32s}
+#opening[hidden]{display:none}#opening.out{opacity:0;visibility:hidden;pointer-events:none;transition:opacity .32s,visibility 0s .32s}
+#opening:before{content:"";position:absolute;inset:clamp(9px,2.4vmin,27px);border:1px solid #dca45833;box-shadow:0 0 0 4px #100b0d,0 0 0 5px #dca45819;pointer-events:none}
+#opening .art{display:block;width:min(94vw,118vh,860px);height:auto;margin:auto}
+#opening b{display:block;font-size:clamp(19px,min(4.55vw,5.8vh),41px);line-height:1.4;font-weight:600;letter-spacing:.06em}
+#opening i{display:block;margin:.36em 0 1.5em;color:#eec991;font-family:Georgia,"Times New Roman",serif;font-size:clamp(14px,min(3.8vw,4.2vh),23px)}
+#opening .serve{letter-spacing:.12em;font-size:clamp(12px,1.9vmin,16px);color:#f0d5b1}
+#opening .serve span{margin-left:.66em;letter-spacing:.02em;font-style:italic}
+#opening .line{position:relative;width:min(52vw,40vh,312px);height:3px;margin:14px auto 0;background:#f3c38026;border-radius:2px;overflow:hidden}
+#opening .line:before{content:"";display:block;height:100%;background:linear-gradient(90deg,#a42118,#f1a243,#ffda87);transform-origin:left;transform:scaleX(var(--progress,.02));will-change:transform}
+#opening button{cursor:pointer;border:1px solid #fdc780;border-radius:5px;color:#fff4da;background:#ae271b;padding:.55em 1.4em;font:600 clamp(16px,2.6vmin,23px) serif}
+#opening button:focus-visible{outline:3px solid #fbd77d;outline-offset:4px}
+#opening.failed .serve,#opening.failed .line,#opening.waiting .serve{display:none}
+#opening.waiting .art,#opening.failed .art{width:min(85vw,64vh,700px)}
+#opening.waiting b{font-size:clamp(18px,4.6vw,30px)}
+#opening.waiting i{margin-bottom:.6em}
+#opening.waiting button{margin-top:14px;min-height:44px}
+#opening .line:after{content:"";display:block;position:absolute;inset:0 auto 0 -40%;width:40%;background:linear-gradient(90deg,transparent,#ffdc8a99,transparent);animation:serve 1.9s ease-in-out infinite}
+@keyframes serve{to{transform:translateX(350%)}}
+#opening.out .line:after{animation:none}
+@media(prefers-reduced-motion:reduce){#opening .line:after{animation:none}}
+@media(max-height:450px){#opening .art{width:min(94vw,105vh)}#opening i{margin-bottom:.7em}#opening .line{margin-top:7px}}
+</style>
+<div id="opening" role="status">
+<div>
+<svg class="art" aria-hidden="true" viewBox="0 0 560 232" xmlns="http://www.w3.org/2000/svg">
+<defs>
+  <linearGradient id="eyeA" x2="0" y2="1"><stop stop-color="#cf5622"/><stop offset=".8" stop-color="#ffdf78"/></linearGradient>
+  <linearGradient id="eyeB" x2="0" y2="1"><stop stop-color="#579273"/><stop offset=".8" stop-color="#daeb89"/></linearGradient>
+  <radialGradient id="fruit" cx=".47" cy=".8" r=".78"><stop stop-color="#fff3be"/><stop offset=".54" stop-color="#ffbb86"/><stop offset="1" stop-color="#d93d40"/></radialGradient>
+  <radialGradient id="fur" cx=".67" cy=".27" r=".8"><stop stop-color="#d4a481"/><stop offset="1" stop-color="#7d4637"/></radialGradient>
+  <linearGradient id="cat" x2="0" y2="1"><stop stop-color="#0f0c10"/><stop offset="1" stop-color="#120b0c" stop-opacity="0"/></linearGradient>
+  <g id="watch">
+    <path d="M-92 42Q-90 16-80 0L-91-45Q-66-41-40-21Q0-34 40-21Q66-41 91-45L80 0Q90 16 92 42Q50 75 0 82Q-50 75-92 42Z" fill="url(#cat)"/>
+    <path d="M-81-4L-91-45Q-66-41-40-21M40-21Q66-41 91-45L81-4" fill="none" stroke="#b67643" stroke-opacity=".5" stroke-width="1.5"/>
+    <path d="M-65-4Q-40-16-16 10Q-49 28-65-4M65-4Q40-16 16 10Q49 28 65-4"/>
+    <path d="M-33 15Q-41 3-33-6Q-27 7-33 15M33 15Q41 3 33-6Q27 7 33 15" fill="#10090c"/>
+    <g fill="#fff6c9"><circle cx="-41" cy="0" r="3.5"/><circle cx="25" cy="0" r="3.5"/></g>
+    <path d="M-70 24L-102 12M-72 30L-107 29M70 24L102 12M72 30L107 29" stroke="#ac7040" stroke-opacity=".46" stroke-linecap="round"/>
+  </g>
+</defs>
+<g stroke="#d99856" fill="none" stroke-opacity=".22">
+  <path d="M174 125a106 106 0 0 1 212 0M179 125a101 101 0 0 1 202 0"/>
+  <path d="M246 60H316Q323 60 323 54Q323 48 315 48H300Q300 40 290 40Q285 24 275 40Q266 40 266 48H252Q239 48 239 54Q239 60 246 60M264 54H300M257 66H310M223 66H248"/>
+</g>
+<use href="#watch" transform="translate(132 64) rotate(10)" fill="url(#eyeA)"/>
+<use href="#watch" transform="translate(428 64) rotate(-10)" fill="url(#eyeB)"/>
+<path d="M28 199H532M85 204H475" stroke="#a36a3b" stroke-width=".8"/>
+<path d="M236 181C198 203 155 202 141 183C119 152 83 199 62 169" fill="none" stroke="#d79177" stroke-width="4" stroke-linecap="round"/>
+<!-- 红围巾和蓝马甲 -->
+<g stroke-linejoin="round" stroke-linecap="round">
+<path d="M229 170Q211 176 201 168Q207 152 198 153Q190 155 186 173Q189 181 214 189L225 192L261 182Q266 200 288 197Q299 191 284 188L277 165" fill="#cd9277"/>
+<path d="M275 137Q229 137 215 181L223 187Q253 198 281 164" fill="#376384" stroke="#6895a4" stroke-width="2"/>
+<path d="M231 159Q222 169 220 180L229 184" stroke="#f2bc7d" fill="none" stroke-width="2"/>
+<path d="M260 142Q233 116 211 126T166 120L181 136L170 144Q192 150 211 140T256 153" fill="#d42e22"/>
+<ellipse cx="285" cy="110" rx="17" ry="19" fill="url(#fur)"/>
+<path d="M257 144Q244 120 264 110Q287 96 304 119L322 129Q307 152 275 153" fill="url(#fur)"/>
+<circle cx="251" cy="112" r="23" fill="url(#fur)"/><circle cx="250" cy="113" r="16" fill="#d67d71"/>
+<path d="M239 119Q236 102 253 102" fill="none" stroke="#ffbf9f" stroke-width="2"/>
+<path d="M280 146Q287 132 314 130L322 129Q306 155 280 146" fill="#f3cb9c"/>
+<ellipse cx="297" cy="122" rx="5" ry="6.4" fill="#180f11"/><circle cx="298" cy="120" r="1.9" fill="white"/>
+<circle cx="322" cy="129" r="4.7" fill="#ff9d8a"/>
+<path d="M302 140Q307 143 311 138" fill="none" stroke="#713f36" stroke-width="1.5"/>
+<path d="M257 140L278 152L270 162L246 149Z" fill="#ef3a21"/><path d="M250 147L272 159" stroke="#f9923f" stroke-width="2"/>
+<path d="M255 169Q269 164 278 177L306 163" fill="none" stroke="#c08767" stroke-width="11"/><ellipse cx="309" cy="161" rx="9" ry="6" fill="#efb693"/>
+</g>
+<!-- 桃、叶、描金碟 -->
+<path d="M350 175H458Q452 185 420 186V192L437 197H371L388 192V186Q355 185 350 175" fill="#598582" stroke="#f6c883" stroke-width="2"/>
+<path d="M403 174C369 170 367 142 389 125Q399 119 401 108Q408 119 419 124C441 139 444 169 403 174" fill="url(#fruit)"/>
+<path d="M401 112Q420 138 404 162" fill="none" stroke="#b33c36" stroke-width="1.4"/>
+<path d="M404 173Q370 147 356 152Q374 178 404 173M404 173Q430 148 453 154Q431 180 404 173" fill="#709c55"/>
+<path d="M362 153L403 173L447 155" stroke="#c8d787" fill="none"/>
+<path d="M367 115V130M361 122H373M437 99V119M429 109H445M322 83V92M318 87H326" stroke="#ffdf83" stroke-linecap="round" stroke-width="2"/>
+</svg>
+<b id="goal">小鼠，躲过两只猫，偷走寿桃！</b>
+<i id="goal-en" lang="en">Dodge two cats and steal the peach.</i>
+<div class="serve">上菜中<span lang="en">Serving…</span></div><div class="line"></div>
+<button id="retry" hidden>重试　<span lang="en">Retry</span></button>
+</div>
+</div>
+<script>
+(() => {
+  const el = document.getElementById('opening'), retry = document.getElementById('retry');
+  const zh = document.getElementById('goal'), en = document.getElementById('goal-en');
+  const line = el.querySelector('.line'), key = 'feast.retryAt';
+  let timer, waitingGPU = false, activity = performance.now(), last = '', wasShown = false, pushed = 0;
+  const clearRetry = () => { try { sessionStorage.removeItem(key); } catch {} };
+  const fail = () => {
+    clearInterval(timer);
+    if (el.classList.contains('failed')) return;
+    el.hidden = false; el.className = 'failed';
+    zh.textContent = '没能摆好这桌菜';
+    en.textContent = 'The feast couldn’t load.';
+    retry.hidden = false;
+    retry.focus();
+  };
+  retry.addEventListener('click', () => { retry.disabled = true; clearRetry(); location.reload(); }, { once: true });
+  document.addEventListener('feast:failed', fail);
+  document.addEventListener('feast:display', e => {
+    waitingGPU = !e.detail;
+    if (!waitingGPU) activity = performance.now();
+  });
+  window.addEventListener('error', e => { if (e.target?.tagName === 'SCRIPT' && !window.READY) fail(); }, true);
+  // 首屏与脚本下载独立。等人推门、后台挂起、浏览器正在恢复画面都不算下载卡住。
+  document.addEventListener('visibilitychange', () => { activity = performance.now(); });
+  timer = setInterval(() => {
+    if (window.ERR) { fail(); return; }
+    if (window.READY || window.S?.intro) {
+      clearInterval(timer); clearRetry(); el.classList.add('out'); return;
+    }
+    if (document.hidden) return;
+    const now = performance.now();
+    if (el.classList.contains('out') || el.hidden) {
+      // 有时大门先搭完，推门后大厅还在等资源。玩家自己留在门口的时间不计入。
+      if (document.querySelector('.gate.on')) { pushed = 0; return; }
+      pushed ||= now;
+      if (now - pushed < 15000) return;
+      el.hidden = false; el.classList.remove('out');
+      activity = now;
+    }
+    const v = document.querySelector('#fui .load')?.style.getPropertyValue('--p');
+    if (v) line.style.setProperty('--progress', v);
+    if (now < 15000) return;
+    if (!wasShown || waitingGPU !== (el.dataset.gpu === 'true')) {
+      wasShown = true;
+      el.dataset.gpu = String(waitingGPU);
+      zh.textContent = waitingGPU ? '正在恢复画面，请稍候' : '还在上菜，请稍候';
+      en.textContent = waitingGPU ? 'Restoring the picture…' : 'Still preparing the feast…';
+      el.classList.add('waiting'); retry.hidden = false;
+    }
+    // 只认收到了字节或完成了步骤，不把加载条自己的动画当作进展。
+    const sig = [window.__BOOT_DL?.done || 0, window.__M?.length || 0, performance.getEntriesByType('resource').length].join('/');
+    if (last && last !== sig) activity = now;
+    last = sig;
+    if (waitingGPU || pushed || now - activity < 35000) return;
+    activity = now;
+    // 模块本身也可能没送到。整页重接最多一次；无法记录重接次数时交给玩家手动重试。
+    try {
+      const t = Date.now();
+      if (t - Number(sessionStorage.getItem(key)) < 600000) return;
+      sessionStorage.setItem(key, String(t));
+      if (sessionStorage.getItem(key) === String(t)) location.reload();
+    } catch {}
+  }, 100);
+})();
+</script>
+<script>
+// 下载场景模块时先启动独立的预热线程。档位仍由 pre.js 选，清单只下一份。
+if (typeof OffscreenCanvas !== 'undefined' && !new URLSearchParams(location.search).has('noprime')) {
+  // 浏览器把普通 worker 的脚本排在大模型后面，单独请求以便与入口代码一起到。
+  window.__workerCode = fetch('./src/prime.js', {priority:'high'}).then(r => {
+    if (!r.ok) throw new Error(r.status);
+    return r.blob();
+  }).then(b => {
+    const url = URL.createObjectURL(b);
+    try { return new Worker(url); } finally { URL.revokeObjectURL(url); }
+  }).catch(() => null);
+}
+</script>
 <script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/addons/":"./vendor/three/jsm/"}}</script>
+<!-- 所有代码一开始就一起下，不用一层一层等 -->
+<link rel="modulepreload" href="./src/perf.js"><link rel="modulepreload" href="./src/pre.js"><link rel="modulepreload" fetchpriority="low" href="./vendor/three/three.module.js"><link rel="modulepreload" fetchpriority="low" href="./src/main.js"><link rel="modulepreload" fetchpriority="low" href="./src/uber.js"><link rel="modulepreload" fetchpriority="low" href="./src/config.js"><link rel="modulepreload" fetchpriority="low" href="./src/shadows.js"><link rel="modulepreload" fetchpriority="low" href="./src/world.js"><link rel="modulepreload" fetchpriority="low" href="./src/stage.js"><link rel="modulepreload" fetchpriority="low" href="./src/layout.js"><link rel="modulepreload" fetchpriority="low" href="./src/banner.js"><link rel="modulepreload" fetchpriority="low" href="./src/cats.js"><link rel="modulepreload" fetchpriority="low" href="./src/game.js"><link rel="modulepreload" fetchpriority="low" href="./src/mouse.js"><link rel="modulepreload" fetchpriority="low" href="./src/view_mouse.js"><link rel="modulepreload" fetchpriority="low" href="./src/view_traps.js"><link rel="modulepreload" fetchpriority="low" href="./src/cam.js"><link rel="modulepreload" fetchpriority="low" href="./src/seethru.js"><link rel="modulepreload" fetchpriority="low" href="./src/post.js"><link rel="modulepreload" fetchpriority="low" href="./src/lod.js"><link rel="modulepreload" fetchpriority="low" href="./src/vessels.js"><link rel="modulepreload" fetchpriority="low" href="./src/tiles.js"><link rel="modulepreload" fetchpriority="low" href="./src/rng.js"><link rel="modulepreload" fetchpriority="low" href="./src/soup.js"><link rel="modulepreload" fetchpriority="low" href="./src/traps.js"><link rel="modulepreload" fetchpriority="low" href="./src/view_mouse_fur.js"><link rel="modulepreload" fetchpriority="low" href="./vendor/three/jsm/utils/BufferGeometryUtils.js"><link rel="modulepreload" fetchpriority="low" href="./src/ui.js"><link rel="modulepreload" fetchpriority="low" href="./src/hints.js"><link rel="modulepreload" fetchpriority="low" href="./src/lost.js"><link rel="modulepreload" fetchpriority="low" href="./src/title_pose.js"><link rel="modulepreload" fetchpriority="low" href="./src/intro.js"><link rel="modulepreload" fetchpriority="low" href="./src/alley.js"><link rel="modulepreload" fetchpriority="low" href="./src/alley_look.js"><link rel="modulepreload" fetchpriority="low" href="./src/intro_mouse.js"><link rel="modulepreload" fetchpriority="low" href="./src/outside.js"><link rel="modulepreload" fetchpriority="low" href="./src/hall_kit.js"><link rel="modulepreload" fetchpriority="low" href="./src/hall.js"><link rel="modulepreload" fetchpriority="low" href="./vendor/three/jsm/loaders/GLTFLoader.js"><link rel="modulepreload" fetchpriority="low" href="./vendor/three/jsm/libs/meshopt_decoder.module.js"><link rel="modulepreload" fetchpriority="low" href="./src/assets.js"><link rel="modulepreload" fetchpriority="low" href="./src/view_cats.js"><link rel="modulepreload" fetchpriority="low" href="./src/view_cats_mouth.js"><link rel="modulepreload" fetchpriority="low" href="./src/view_cats_arm.js"><link rel="modulepreload" fetchpriority="low" href="./src/view_cats_fire.js"><link rel="modulepreload" fetchpriority="low" href="./src/fx.js"><link rel="modulepreload" fetchpriority="low" href="./src/audio.js"><link rel="modulepreload" fetchpriority="low" href="./src/touch.js"><link rel="modulepreload" fetchpriority="low" href="./src/snacks.js"><link rel="modulepreload" fetchpriority="low" href="./src/feast_ui.js"><link rel="modulepreload" fetchpriority="low" href="./src/loot.js"><link rel="modulepreload" fetchpriority="low" href="./src/taste.js"><link rel="modulepreload" fetchpriority="low" href="./src/view_snacks.js"><link rel="modulepreload" fetchpriority="low" href="./src/view_baskets.js">
+<link rel="modulepreload" fetchpriority="low" href="./src/share.js"><link rel="modulepreload" fetchpriority="low" href="./src/snack_detail.js"><link rel="modulepreload" fetchpriority="low" href="./src/view_cats_spin.js">
+<script type="module">import { start, failBoot, progress } from "./src/pre.js"; window.__BOOT_DL = progress; start().catch(failBoot);</script>
 <script type="module" src="./src/main.js"></script></html>

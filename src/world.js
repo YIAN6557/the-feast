@@ -5,7 +5,7 @@ import { TABLE, POT, BRIDGE, PLATS, RICE } from './layout.js';
 export const SURF = { cloth: 0, china: 1, rice: 2, wood: 3, food: 4, copper: 5, stick: 9, plat: 10, broth: 11, stand: 12 };
 export const CELL = 0.02, AREA = { x0: -7.2, x1: 7.2, z0: -40.2, z1: 40.2, nx: 720, nz: 4020 }; // 高度图
 export const FA = { x0: -4.6, x1: 4.6, z0: -25.4, z1: -17.6, nx: 460, nz: 390 }; // 西兰花那一层
-export const PLAT_H = 0.85, PLAT_N = 68;
+export const PLAT_H = 0.85, PLAT_N = 68, SINK = 3.1; // SINK：站在浮块上多久沉过顶
 export const BODY = { h: 0.62, r: 0.15, step: 0.14, climb: 0.55 }; // climb：高出脚下这么多以内的，走上去就自动爬
 const N12 = [...Array(12)].map((_, i) => [Math.cos(i / 12 * 2 * Math.PI), Math.sin(i / 12 * 2 * Math.PI)]);
 const RING = [...Array(30)].map((_, i) => i < 24 ? [Math.cos(i / 12 * Math.PI), Math.sin(i / 12 * Math.PI), 1] : [Math.cos(i / 3 * Math.PI), Math.sin(i / 3 * Math.PI), 0.5]); // 身子一圈 24 个点、里面 6 个：太稀的话，细的东西会从两点中间插进来，把老鼠别住
@@ -48,6 +48,7 @@ export function fillGaps(b, R = 0.2) {
 const BR = (() => { const { a, b, r0, r1, L } = BRIDGE, d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], n = Math.hypot(...d); return { x: a[0], y: a[1], z: a[2], dx: d[0] / n, dy: d[1] / n, dz: d[2] / n, t0: -0.35, t1: n + 0.3, r0, r1 }; })();
 export const BRIDGE_LINE = BR;
 
+const NONE = [];
 export class World {
   constructor(b) {
     this.top = b.top; this.bot = b.bot; this.id = b.id; this.ftop = b.ftop; this.fbot = b.fbot; this.sticks = BR;
@@ -58,15 +59,25 @@ export class World {
   fcell(x, z) { const i = Math.floor((x - FA.x0) / CELL), j = Math.floor((z - FA.z0) / CELL); return i < 0 || j < 0 || i >= FA.nx || j >= FA.nz ? -1 : j * FA.nx + i; }
   onTable(x, z) { return Math.abs(x) <= TABLE.x && Math.abs(z) <= TABLE.z; }
   over(x, z) { const k = this.fcell(x, z); return k < 0 ? 99 : this.fbot[k]; }
-  topAt(x, z) { const k = this.cell(x, z); return k < 0 || this.top[k] < 0 ? 0 : this.top[k]; }
+  topAt(x, z) { if (this.tray && z < -29.5) { const h = this.tray.height(x,z); if (h) return h; } const k = this.cell(x, z); return k < 0 || this.top[k] < 0 ? 0 : this.top[k]; }
   idAt(x, z) { const k = this.cell(x, z); return k < 0 ? 0 : this.id[k]; }
   smoothTop(x, z) { const u = (x - AREA.x0) / CELL - 0.5, v = (z - AREA.z0) / CELL - 0.5, i = Math.floor(u), j = Math.floor(v); if (i < 0 || j < 0 || i >= AREA.nx - 1 || j >= AREA.nz - 1) return 0; const k = j * AREA.nx + i, t = this.top, a = Math.max(0, t[k]), b = Math.max(0, t[k + 1]), c = Math.max(0, t[k + AREA.nx]), e = Math.max(0, t[k + AREA.nx + 1]); if (Math.max(a, b, c, e) - Math.min(a, b, c, e) > 0.1) return Math.max(0, t[Math.round(v) * AREA.nx + Math.round(u)]); const p = u - i, q = v - j; return (a * (1 - p) + b * p) * (1 - q) + (c * (1 - p) + e * p) * q; }
   stick(x, z) { const s = this.sticks, rx = x - s.x, rz = z - s.z, l2 = s.dx * s.dx + s.dz * s.dz, t = (rx * s.dx + rz * s.dz) / l2, w = (rx * -s.dz + rz * s.dx) / Math.sqrt(l2); if (t < s.t0 || t > s.t1) return null; const r = s.r0 + (s.r1 - s.r0) * (t - s.t0) / (s.t1 - s.t0); return { t, w, r, y: s.y + s.dy * t + r / Math.sqrt(1 - s.dy * s.dy) }; }
-  platTop(p, x, z) { const i = Math.floor((x - p.x + p.h) / (2 * p.h) * p.n), j = Math.floor((z - p.z + p.h) / (2 * p.h) * p.n); if (i < 0 || j < 0 || i >= p.n || j >= p.n) return -1; const v = p.top[j * p.n + i]; return v < 0 ? -1 : v + p.dy; }
+  platTop(p, x, z) { const i = Math.floor((x - p.x + p.h) / (2 * p.h) * p.n), j = Math.floor((z - p.z + p.h) / (2 * p.h) * p.n); if (i < 0 || j < 0 || i >= p.n || j >= p.n) return -1; const v = p.top[j * p.n + i]; return v < 0 ? -1 : v + p.dy + (p.swell || 0); }
   // 脚下最高的、不超过 y+up 的面。桌子外面没有地面
   ground(x, z, y, up = BODY.step) {
     const g = this.g, k = this.cell(x, z); g.h = this.onTable(x, z) ? 0 : -99; g.id = 0; g.plat = -1; const lim = y + up;
     if (k >= 0 && this.top[k] >= 0) { const h = this.smoothTop(x, z); if (h <= lim) { g.h = h; g.id = this.id[k]; } }
+    for (const q of this.solids) if (q.floor && q.y1 > g.h && q.y1 <= lim && Math.hypot(x - q.x, z - q.z) < q.r + .045) {
+      g.h = q.y1; g.id = SURF.wood;
+    }
+    if (this.tray && z < -29.5) {
+      const h = this.tray.height(x,z);
+      if (h && h > g.h) {
+        g.h = h <= lim ? h : this.tray.deck;
+        g.id = SURF.wood;
+      }
+    }
     const s = this.stick(x, z); if (s && Math.abs(s.w) < 0.27 && s.y <= lim + 0.1 && s.y > g.h) { g.h = s.y; g.id = SURF.stick; }
     if (g.id === SURF.broth || y > 0.8 && Math.hypot(x - POT.x, z - POT.z) < POT.R) for (let i = 0; i < this.plats.length; i++) { const p = this.plats[i]; if (Math.abs(x - p.x) > p.h || Math.abs(z - p.z) > p.h) continue; let h = this.platTop(p, x, z); if (h < 0) for (const [a, b] of N12) h = Math.max(h, this.platTop(p, x + a * 0.1, z + b * 0.1)); if (h > 0 && h <= lim && h >= g.h - 0.02) { g.h = h; g.id = SURF.plat; g.plat = i; } }
     return g;
@@ -79,18 +90,32 @@ export class World {
       const f = this.fcell(px, pz); if (f >= 0 && this.ftop[f] >= 0 && this.ftop[f] > y + step + 0.03 && this.fbot[f] < y + 0.36) { hit.id = SURF.food; hit.top = 99; return true; } return false; };
     if (test(x, z, 0)) hit.n++;
     for (const [a, b, q] of RING) if (test(x + a * BODY.r * q, z + b * BODY.r * q, BODY.r * q)) { hit.nx -= a * q; hit.nz -= b * q; hit.n++; }
-    for (const s of this.solids) { const dx = x - s.x, dz = z - s.z, d = Math.hypot(dx, dz); if (d < s.r + BODY.r && y < s.y1 - 0.1 && y + 0.5 > s.y0) { hit.nx += dx / (d || 1) * 12; hit.nz += dz / (d || 1) * 12; hit.n += 12; hit.id = SURF.wood; hit.top = 99; } }
+    for (const s of this.solids) { const dx = x - s.x, dz = z - s.z, d = Math.hypot(dx, dz); if (d < s.r + BODY.r && y < s.y1 - (s.floor ? step : .1) && (s.arch ? !s.arch.low || y > .1 : y + .5 > s.y0)) { hit.nx += dx / (d || 1) * 12; hit.nz += dz / (d || 1) * 12; hit.n += 12; hit.id = SURF.wood; hit.top = 99; } }
+    if (this.tray && z < -29.5) this.tray.contact(x,z,y,BODY.r,step,hit);
     const l = Math.hypot(hit.nx, hit.nz); if (l > 1e-6) { hit.nx /= l; hit.nz /= l; } return hit.n > 0;
   }
-  ceiling(x, z, y) { const k = this.cell(x, z); if (k >= 0 && this.top[k] >= 0 && this.bot[k] > y + 0.4 && this.bot[k] < y + BODY.h) return true; const f = this.fcell(x, z); return f >= 0 && this.ftop[f] >= 0 && this.fbot[f] > y + 0.3 && this.fbot[f] < y + 0.52; }
+  ceiling(x, z, y) {
+    for (const s of this.solids) if ((s.arch || s.roof) && Math.hypot(x - s.x, z - s.z) < s.r + BODY.r && y < s.y0) return true;
+    const k = this.cell(x, z); if (k >= 0 && this.top[k] >= 0 && this.bot[k] > y + 0.4 && this.bot[k] < y + BODY.h) return true; const f = this.fcell(x, z); return f >= 0 && this.ftop[f] >= 0 && this.fbot[f] > y + 0.3 && this.fbot[f] < y + 0.52; }
   // 空间里一点是不是在东西里面（镜头和猫的视线用）
   solid(x, y, z, m = 0) {
+    if (this.tray && z < -29.5 && this.tray.solid(x,y,z,m)) return true;
     if (y < 0.02 + m && this.onTable(x, z)) return true; const k = this.cell(x, z); if (k >= 0 && this.top[k] >= 0 && y < this.top[k] + m && y > this.bot[k] - m) return true;
     const f = this.fcell(x, z); if (f >= 0 && this.ftop[f] >= 0 && y < this.ftop[f] + m && y > this.fbot[f] - m) return true;
-    for (const s of this.solids) if (y < s.y1 + m && y > s.y0 - m && Math.hypot(x - s.x, z - s.z) < s.r + m) return true; return false;
+    if (!this.solids.length) return false;
+    for (const s of m > .6 ? this.solids : this.near(z)) if (y < s.y1 + m && y > s.y0 - m && Math.hypot(x - s.x, z - s.z) < s.r + m) return true; return false;
+  }
+  // 会动的圆柱按 z 一格一格分开放：视线一小步一小步地走，不用每步都把全桌的查一遍
+  near(z) {
+    const L = this.solids;
+    if (this.rowOf !== L || this.rowN !== L.length) {
+      this.rowOf = L; this.rowN = L.length; this.rows = [];
+      for (const s of L) for (let i = Math.floor(s.z - s.r - .6); i <= Math.floor(s.z + s.r + .6); i++) (this.rows[i + 64] ||= []).push(s);
+    }
+    return this.rows[Math.floor(z) + 64] || NONE;
   }
   // 两点之间有没有东西挡着。贴着老鼠的一小段不算
   see(ax, ay, az, bx, by, bz, skip = 0.2) { const dx = bx - ax, dy = by - ay, dz = bz - az, L = Math.hypot(dx, dy, dz), n = Math.ceil(L / 0.08); for (let i = 1; i < n; i++) { const t = i / n; if ((1 - t) * L < skip) break; if (this.solid(ax + dx * t, ay + dy * t, az + dz * t)) return false; } return true; }
-  // 平台：踩着就沉，1.5 秒左右没过顶；离开就浮回来
-  tick(dt, onPlat) { for (let i = 0; i < this.plats.length; i++) { const p = this.plats[i]; p.on = i === onPlat; if (p.on) { p.load += dt; const want = -0.03 - (p.depth - 0.01) * p.load / 1.5; p.dy += (want - p.dy) * Math.min(1, dt * 9); p.vy = 0; } else { p.load = Math.max(0, p.load - dt * 1.2); p.vy += (-p.dy * 26 - p.vy * 5.5) * dt; p.dy += p.vy * dt; if (Math.abs(p.dy) < 1e-4 && Math.abs(p.vy) < 1e-3) p.dy = p.vy = 0; } } }
+  // 平台：踩着就沉，SINK 秒左右没过顶；离开就浮回来
+  tick(dt, onPlat) { for (let i = 0; i < this.plats.length; i++) { const p = this.plats[i]; p.on = i === onPlat; if (p.on) { p.load += dt; const want = -0.03 - (p.depth - 0.01) * p.load / SINK; p.dy += (want - p.dy) * Math.min(1, dt * 9); p.vy = 0; } else { p.load = Math.max(0, p.load - dt * 1.2); p.vy += (-p.dy * 26 - p.vy * 5.5) * dt; p.dy += p.vy * dt; if (Math.abs(p.dy) < 1e-4 && Math.abs(p.vy) < 1e-3) p.dy = p.vy = 0; } } }
 }
