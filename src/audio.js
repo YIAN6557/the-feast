@@ -359,7 +359,7 @@ export function createAudio(base = new URL('../assets/audio/', import.meta.url).
 
   // ———— 曲子。放哪一段只看这一格的局面，所以暂停、切后台、重来以后照局面接回去，不会叠两层 ————
   const tape = {}; let SONG = null, tapeP = null, tapeAgain = 0, tapeWait = 10, noTape = false, decks = [], plan = '', kept = null, beatAt = null, gait = 1, lastPulse = 0;
-  const fetchSong = () => tapeP ??= (async () => { if (!off) await ready; ({ SONG } = await import('./song.js')); for (const k of Object.keys(SONG)) tape[k] ??= await read(SONG[k].f).then(decode); noTape = false; })()
+  const fetchSong = () => tapeP ??= (async () => { if (!off) await ready; ({ SONG } = await import('./song.js')); await Promise.all(Object.keys(SONG).map(async k => { tape[k] ??= await read(SONG[k].f).then(decode); })); noTape = false; })()
     .catch(e => { noTape = true; tapeP = null; tapeAgain = ctx.currentTime + (tapeWait *= 2); warn('song', '配乐没加载到，先用合成', e.message); });
   const where = (d, t) => { const s = SONG[d.k], end = s.at + SKIP + s.loop, p = d.from + t - d.t; return p < end ? p : end - s.loop + (p - end) % s.loop; };
   // 下一个小节头（div = 1）或下一拍（div = 4）在什么时候

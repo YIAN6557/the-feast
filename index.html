@@ -93,7 +93,7 @@ window.feastLoad = (() => {
   const isolated = 'credentialless' in HTMLIFrameElement.prototype;
   // 新连接也迟迟不送第一个字节时，逐次延长耐心。只要收到数据就恢复快速检查。
   const patience = [2500, 4000, 6000, 10000];
-  let lane = 0, frame, last = 0, timer, quiet = 0;
+  let frame, last = 0, front = -Infinity, timer, quiet = 0;
   const root = new URL('.', document.baseURI);
   function pool(n) {
     if (n < 2) return window;
@@ -110,19 +110,98 @@ window.feastLoad = (() => {
     }
     return frame;
   }
-  function change(reason) {
-    quiet = Math.min(quiet + 1, patience.length - 1);
-    lane = (lane + 1) % (isolated ? 4 : 2);
-    last = now();
-    stats.switches.push({ at: Math.round(last), lane, reason, pending: busy.size });
+  // 同源最多四个连接池。首批大件分开，以后谁手上活少谁接下一件。
+  // 浏览器仍决定真实的连接数。没有 credentialless 子页时只用前两路。
+  const routes = Array.from({ length: isolated ? 4 : 2 }, (_, id) => ({
+    id, jobs: new Set(), from: 0, wire: 0, rate: 0, pace: 0, best: 0, pause: 0, failures: 0, helped: 0
+  }));
+  let turn = 0;
+  function choose(exclude, first) {
+    if (first != null && !routes[first % routes.length].pause) return routes[first % routes.length];
+    const t = now();
+    let best, cost = Infinity;
+    for (let i = 0; i < routes.length; i++) {
+      const r = routes[(i + turn) % routes.length];
+      if (r === exclude) continue;
+      // 冷却过后先给一件。连接恢复正常以后再分后面的文件。
+      const load = r.jobs.size + (r.pause > t ? 1000 : r.failures && r.jobs.size ? 100 : 0);
+      if (load < cost) { best = r; cost = load; }
+    }
+    turn = (best.id + 1) % routes.length;
+    return best;
+  }
+  function record(reason, from, to, count) {
+    stats.switches.push({ at: Math.round(now()), lane: to, from, reason, pending: count });
     if (stats.switches.length > 50) stats.switches.shift();
-    // 先换池再取消旧流。所有尚未完成的读取随原来的 Promise 继续，已经完成的不用再取。
+  }
+  function change(reason) {
+    // 所有在途请求都不再送字节。重新派发，避免选回同一路。
+    quiet = Math.min(quiet + 1, patience.length - 1);
+    last = now();
+    record(reason, null, null, busy.size);
     for (const c of busy) c.abort();
   }
-  function watch() {
+  function sample(r, t) {
+    // 浏览器会给同一路换连接。只看最近一段，不让几秒前的快线替现在的慢线担保。
+    while (r.times.length > 1 && t - r.times[1].t >= 800) r.times.shift();
+    const prev = r.times[0], age = t - prev.t;
+    if (age < 20) return;
+    r.times.push({t, wire:r.wire});
+    r.rate = Math.max(0, r.wire - prev.wire) * 1000 / age;
+    const span = t - r.from, real = r.confirmed;
+    // 压缩流解压后的块可能远大于原包。只用实收字节证明这一路可以帮别路。
+    if (span >= 180 && real > 0) r.pace = real * 1000 / span;
+    if (real >= 56000 && real * 1000 > 520000 * span) {
+      r.best = real * 1000 / span;
+      r.failures = 0; r.pause = 0;
+    }
+  }
+  function help(t) {
+    for (const r of routes) if (r.jobs.size) sample(r, t);
+    // 先排掉同时变慢的连接。不能让两条一起掉速的线互相补，拖到两份都下完。
+    const donors = routes.filter(r => r.pause <= t && (!r.jobs.size || t - r.from < 400 || r.rate >= 120000));
+    for (const r of routes) {
+      if (!r.jobs.size || t - r.from < 500 || r.pause > t) continue;
+      // HTTP/2 可以让整批后台模型等前景贴图。前景还在进字节，不能因此把
+      // 原本很快、现在只剩低优先级请求的连接判成慢线。完全断流仍走 watch。
+      if (t - front < 350 && (r.best || !r.rate) && ![...r.jobs].some(c => c.front)) continue;
+      const fast = donors.filter(b => b !== r && b.best > Math.max(520000, r.rate * 3));
+      if (r.rate < 120000 && fast.length) {
+        // 有正在送字节的快线，优先用它。否则让上次快的空闲连接试一次。
+        const active = b => b.jobs.size && b.rate > 520000 ? 1 : 0;
+        const peer = fast.sort((a,b) => active(b) - active(a) || a.jobs.size - b.jobs.size || b.best - a.best)[0];
+        r.pause = t + [2200, 8000, 30000][Math.min(2, r.failures++)];
+        r.best = r.pace = 0;
+        record('speed', r.id, peer.id, r.jobs.size);
+        for (const c of r.jobs) c.chase?.(peer);
+      } else if (t - r.from > 900 && r.rate > 0) {
+        // 即使大家都慢，空闲的一路只要快三倍也可补一件，优先补预计还要等最久的。
+        const peer = routes.filter(b => b !== r && b.pause <= t && b.jobs.size <= 2 &&
+          b.pace >= 3 * r.rate && t - b.helped >= 900 && (!b.jobs.size || b.rate >= 3 * r.rate))
+          .sort((a,b) => a.jobs.size - b.jobs.size || b.pace - a.pace)[0];
+        if (!peer) continue;
+        let laggard, wait = 0;
+        for (const c of r.jobs) {
+          // 高优先级文件先传完，不表示等它的普通文件走在一条慢线上。
+          // 比较第一块到达以后的实测速率，给正在加速的文件留一个观察窗口。
+          if (!c.chase || !c.arrival || t - c.arrival < 950 || !c.rate || peer.pace < 3000 * c.rate) continue;
+          const left = c.left / c.rate;
+          if (left > wait) { wait = left; laggard = c; }
+        }
+        if (!laggard) continue;
+        peer.helped = t;
+        record('tail', r.id, peer.id, 1);
+        laggard.chase(peer);
+      }
+    }
+  }
+  function watch(armed = now()) {
     if (!busy.size) { timer = null; return; }
-    if (now() - last >= patience[quiet]) change('idle');
-    timer = setTimeout(watch, 200);
+    const t = now();
+    if (t - last >= patience[quiet]) change('idle');
+    // 主线程长时间没机会读流时，先让排队的块过来再比速度。
+    else if (t - armed < 350) help(t);
+    timer = setTimeout(watch, 200, t);
   }
   // 发布切换时清单和文件可能暂时错开。保留已经加载的模块和场景，原地重取缺项。
   function missing() {
@@ -147,84 +226,140 @@ window.feastLoad = (() => {
     if (now() - seen > 1000) again();
     else setTimeout(again, 1000 - (now() - seen));
   }
-  async function bytes(path, options = {}, notify) {
+  const empty = () => ({ chunks: [], length: 0, total: 0, tag: '' });
+  const resumable = p => p.tag && p.length && p.length < p.total;
+  function join({ chunks, length }) {
+    // 子页的 ArrayBuffer 需转回当前窗口，Three 的 GLTFLoader 会检查 instanceof。
+    if (chunks.length === 1 && chunks[0].buffer instanceof ArrayBuffer && chunks[0].buffer.byteLength === length)
+      return chunks[0].buffer;
+    const out = new Uint8Array(length);
+    let at = 0;
+    for (const chunk of chunks) { out.set(chunk, at); at += chunk.length; }
+    return out.buffer;
+  }
+  async function bytes(path, options = {}, notify, first) {
     const url = new URL(path, root);
     if (url.origin !== root.origin) throw new Error('只支持同源下载');
-    const chunks = [];
-    let attempt = 0, length = 0, total = 0, validator = '', reported = 0, errors = 0;
-    const reset = () => { chunks.length = 0; length = total = 0; validator = ''; };
-    function receive(data) {
-      if (!data.byteLength) return;
-      last = now(); quiet = 0;
-      chunks.push(data);
-      length += data.byteLength;
-      // 传输是否活着看实际字节，进度只算超过本文件历史最高点的部分。
-      const high = highest.get(url.href) || 0;
-      if (length > high) {
-        highest.set(url.href, length);
-        stats.bytes += length - high;
-        stats.progress = last;
+    let previous, attempt = 0, reported = 0, errors = 0, part = empty();
+    async function read(route, p, ctrl) {
+      const { signal } = ctrl;
+      const headers = new Headers(options.headers);
+      if (resumable(p)) {
+        headers.set('Range', 'bytes=' + p.length + '-');
+        headers.set('If-Range', p.tag);
+      } else Object.assign(p, empty());
+      const host = await pool(route.id);
+      const r = await host.fetch(url.href, {
+        signal, credentials: route.id % 2 ? 'omit' : 'same-origin',
+        ...options, headers, cache: attempt++ ? 'no-store' : options.cache
+      });
+      if (r.status === 416 && p.length) {
+        Object.assign(p, empty());
+        return read(route, p, ctrl);
       }
-      if (length > reported) {
-        notify?.(length - reported, total);
-        reported = length;
+      if (!r.ok) throw Object.assign(new Error(r.status + ' ' + url), { status: r.status });
+      const h = r.headers, encoding = h.get('content-encoding');
+      const plain = !encoding || encoding === 'identity';
+      const etag = h.get('etag'), tag = etag?.startsWith('"') ? etag : h.get('last-modified');
+      if (r.status === 206) {
+        const m = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(h.get('content-range'));
+        if (!p.length || !plain || !m || +m[1] !== p.length || +m[2] !== p.total - 1 ||
+            +m[3] !== p.total || (tag && tag !== p.tag)) {
+          await r.body?.cancel();
+          Object.assign(p, empty());
+          throw new Error('分段与原文件不符');
+        }
+        stats.resumed += p.length;
+      } else {
+        // 服务器忽略 Range 或资源更新，只替换这一个未完成文件。解压后的长度不可用作压缩流偏移。
+        Object.assign(p, empty());
+        if (plain) { p.total = +h.get('content-length'); p.tag = tag; }
       }
+      let wire = 0;
+      const encoded = +h.get('content-length');
+      function receive(data) {
+        if (!data.byteLength || signal.aborted) return;
+        last = now(); quiet = 0;
+        if (ctrl.front) front = last;
+        // 压缩文本只能看到解压后的块。仅用于决定是否试探，进度与分段一律用实际读数。
+        const size = data.byteLength * (plain ? 1 : 0.26);
+        if (plain) route.confirmed += size;
+        route.wire += size;
+        wire += size;
+        if (ctrl.chase) {
+          ctrl.arrival ??= last;
+          ctrl.rate = wire / Math.max(1, last - ctrl.arrival);
+          ctrl.left = encoded ? Math.max(0, encoded - wire) : Infinity;
+        }
+        p.chunks.push(data);
+        p.length += data.byteLength;
+        const high = highest.get(url.href) || 0;
+        if (p.length > high) {
+          highest.set(url.href, p.length);
+          stats.bytes += p.length - high;
+          stats.progress = last;
+        }
+        if (p.length > reported) {
+          notify?.(p.length - reported, p.total);
+          reported = p.length;
+        }
+      }
+      if (!r.body) receive(new Uint8Array(await r.arrayBuffer()));
+      else {
+        const reader = r.body.getReader();
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          receive(value);
+        }
+      }
+      if (signal.aborted || p.total && p.total !== p.length) throw new Error('传输不完整');
+      if (!plain && encoded) {
+        route.wire += encoded - wire;
+        route.confirmed += encoded;
+      }
+      return p;
     }
     for (;;) {
-      const current = lane, ctrl = new AbortController();
+      const current = choose(previous, attempt ? null : first), ctrl = new AbortController();
+      previous = current;
+      ctrl.front = options.priority === 'high';
       if (!busy.size) last = now();
       busy.add(ctrl);
       if (!timer) watch();
-      let permanent = false;
       try {
-        const headers = new Headers(options.headers);
-        if (length && validator && length < total) {
-          headers.set('Range', 'bytes=' + length + '-');
-          headers.set('If-Range', validator);
-        } else reset();
-        const host = await pool(current);
-        const r = await host.fetch(url.href, {
-          ...options, headers, signal: ctrl.signal, credentials: current % 2 ? 'omit' : 'same-origin',
-          cache: attempt++ ? 'no-store' : options.cache
+        const result = await new Promise((resolve, reject) => {
+          let open = 0;
+          const take = (route, p) => {
+            open++;
+            if (!route.jobs.size) {
+              route.rate = route.wire = route.confirmed = 0;
+              route.from = now();
+              route.times = [{t:route.from, wire:0}];
+            }
+            route.jobs.add(ctrl);
+            const leave = () => {
+              route.jobs.delete(ctrl);
+              if (!route.jobs.size) sample(route, now());
+            };
+            read(route, p, ctrl).then(x => { leave(); resolve(x); }, e => {
+              leave();
+              if (p.length > part.length && resumable(p)) part = p;
+              if (!--open) reject(e);
+            });
+          };
+          ctrl.chase = next => {
+            // 此刻已收到的前缀不可变。后到的块各进各的队列，不把两份尾巴拼在一起。
+            ctrl.chase = null;
+            take(next, resumable(part) ? { ...part, chunks: part.chunks.slice() } : empty());
+          };
+          take(current, part);
         });
-        if (r.status === 416 && length) { reset(); continue; }
-        if (!r.ok) {
-          permanent = r.status >= 400 && r.status < 500 && ![408, 429].includes(r.status);
-          throw new Error(r.status + ' ' + url);
-        }
-        const h = r.headers, encoding = h.get('content-encoding');
-        const plain = !encoding || encoding === 'identity';
-        const etag = h.get('etag'), tag = etag?.startsWith('"') ? etag : h.get('last-modified');
-        if (r.status === 206) {
-          const m = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(h.get('content-range'));
-          if (!length || !plain || !m || +m[1] !== length || +m[2] !== total - 1 ||
-              +m[3] !== total || (tag && tag !== validator)) {
-            reset(); ctrl.abort(); continue;
-          }
-          stats.resumed += length;
-        } else {
-          // 服务器忽略 Range 或资源更新，只替换这一个未完成文件。解压后字节不可作压缩流偏移。
-          reset();
-          if (plain) { total = +h.get('content-length'); validator = tag; }
-        }
-        if (!r.body) receive(new Uint8Array(await r.arrayBuffer()));
-        else {
-          const reader = r.body.getReader();
-          for (;;) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            receive(value);
-          }
-        }
-        if (total && total !== length) throw new Error('传输不完整');
-        notify?.(0, length);
-        if (chunks.length === 1 && chunks[0].buffer instanceof ArrayBuffer && chunks[0].buffer.byteLength === length) return chunks[0].buffer;
-        const out = new Uint8Array(length);
-        let p = 0;
-        for (const chunk of chunks) { out.set(chunk, p); p += chunk.length; }
-        return out.buffer;
+        if (!ctrl.chase) ctrl.abort();
+        notify?.(0, result.length);
+        return join(result);
       } catch (e) {
-        if (permanent) {
+        if (e.status >= 400 && e.status < 500 && ![408, 429].includes(e.status)) {
           if (window.READY || window.S?.intro || url.pathname.includes('/assets/audio/')) throw e;
           busy.delete(ctrl);
           await missing();
@@ -232,7 +367,7 @@ window.feastLoad = (() => {
         }
         if (!ctrl.signal.aborted) {
           // 单个流出错不能拆掉仍有数据的其他流。快速失败时退避，避免一齐重试。
-          if (busy.size === 1 && current === lane) change('error');
+          if (busy.size === 1) change('error');
           await sleep(Math.min(3000, 250 * 2 ** Math.min(errors++, 4)));
         }
       } finally { busy.delete(ctrl); }
@@ -313,7 +448,7 @@ window.feastLoad = (() => {
   const net = window.feastLoad;
   const href = (s, base = document.baseURI) => new URL(s, base).href;
   const blob = (x, type = 'text/javascript') => URL.createObjectURL(new Blob([x], { type }));
-  const text = async file => new TextDecoder().decode(await net.bytes(file, { priority: 'low' }));
+  const text = async (file, first) => new TextDecoder().decode(await net.bytes(file, { priority: 'low' }, null, first));
   const three = 'vendor/three/three.module.js';
   const addons = ['libs/meshopt_decoder.module', 'utils/BufferGeometryUtils', 'loaders/GLTFLoader'];
   const files = `
@@ -337,9 +472,9 @@ window.feastLoad = (() => {
     if (q.has('noprime') || typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') return;
     const cold = q.has('cold') ? globalThis.__COLD ||= Math.random().toFixed(6) : '';
     try {
-      const source = net.bytes(`data/prime_${tier}.json`, { priority: 'high' });
+      const source = net.bytes(`data/prime_${tier}.json`, { priority: 'high' }, null, 0);
       source.catch(() => {});
-      const url = blob(await net.bytes('src/prime.js', {priority:'high'}));
+      const url = blob(await net.bytes('src/prime.js', {priority:'high'}, null, 0));
       let w;
       try { w = new Worker(url); } finally { URL.revokeObjectURL(url); }
       let resolve;
@@ -396,8 +531,8 @@ window.feastLoad = (() => {
   net.manifest = net.bytes('assets/manifest.json', {priority:'high', cache:'no-cache'});
   net.manifest.catch(() => {});
   const [code, library, utils, menu, bots] = await Promise.all([
-    pack ? text(pack).then(JSON.parse) : fetchCode(files), text(three), fetchCode(loaders),
-    net.bytes('assets/menu.webp', { priority:'low' }),
+    pack ? text(pack, 1).then(JSON.parse) : fetchCode(files), text(three, 2), fetchCode(loaders),
+    net.bytes('assets/menu.webp', { priority:'low' }, null, 3),
     q.has('bot') ? fetchCode(['src/bot.js','src/escape_bot.js']) : null
   ]);
   net.css = blob(code['src/ui.css'].replace('../assets/menu.webp', blob(menu, 'image/webp')), 'text/css');

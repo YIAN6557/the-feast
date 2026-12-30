@@ -46,11 +46,17 @@ let hold = null; // 古堡还在搭的时候，大厅和菜的模型先别拆包
 export const early = u => { const e = got.get(u); if (!e) return undefined; if (--e.n <= 0) got.delete(u); return e.first || !hold ? e.p : hold.then(() => e.p); };
 // 大门要用的文件一起交给浏览器排队。创建显卡上下文即使阻塞主线程，也不耽误桥和鼠的下载。
 const want = [];
+let firstLeft = 0;
 function pump() {
-  while (want.length && (P.left < 12 || want[0].first)) {
+  // 浏览器只在每条连接里排优先级。门口最后一份大网格还在传时，其他连接别先下整桌菜。
+  while (want.length && (want[0].first || (!firstLeft && P.left < 12))) {
     const e = want.shift();
     P.left++;
-    get(e).then(e.ok, e.no).finally(() => { P.left--; pump(); });
+    if (e.first) firstLeft++;
+    get(e).then(e.ok, e.no).finally(() => {
+      if (e.first) firstLeft--;
+      P.left--; pump();
+    });
   }
 }
 // 连接停住或只送到半截，不让这个文件永远占着下载队列。慢但一直在下则继续等。
