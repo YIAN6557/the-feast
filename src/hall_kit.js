@@ -5,7 +5,15 @@ import { vnoise, fbm, rng, texSetA, tint, merge, lathe } from './hall.js';
 
 // 共用的贴图：大厅先做好，城堡接着用；带 keep 记号的，城堡收尾时不删
 const SH = {}; const shared = (k, f) => SH[k] ||= Promise.resolve(f()).then(t => { for (const q of t.isTexture ? [t] : Object.values(t)) q.userData.keep = true; return t; });
-export const wallTex = tier => shared('wall', async () => { const L = await Promise.all(['wall_c', 'wall_n'].map(n => new THREE.TextureLoader().loadAsync(new URL(`../assets/place/${tier === 'low' ? 'low' : 'high'}/${n}.webp`, import.meta.url).href))); for (const t of L) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; } L[0].colorSpace = THREE.SRGBColorSpace; return { map: L[0], normalMap: L[1] }; });
+import { early, fetchBytes } from './pre.js';
+async function wallImage(tier, name) {
+  const url = new URL(`../assets/place/${tier === 'low' ? 'low' : 'high'}/${name}.webp`, import.meta.url).href;
+  const b = await early(url) || await fetchBytes(url);
+  const src = URL.createObjectURL(new Blob([b], { type:'image/webp' }));
+  try { return await new THREE.TextureLoader().loadAsync(src); }
+  finally { URL.revokeObjectURL(src); }
+}
+export const wallTex = tier => shared('wall', async () => { const L = await Promise.all(['wall_c', 'wall_n'].map(n => wallImage(tier, n))); for (const t of L) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; } L[0].colorSpace = THREE.SRGBColorSpace; return { map: L[0], normalMap: L[1] }; });
 export const detTex = tier => shared('det', () => detail(tier === 'low' ? 256 : 512));
 export const paveTex = tier => shared('pave', () => paver(tier === 'low' ? 512 : 768));
 

@@ -1,7 +1,7 @@
 <!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no"><title>满汉全席 The Feast</title><meta name="description" content="A 3D browser stealth game set in a stone castle at night. You are a thumb-sized mouse running down a very long banquet table of Chinese dishes to steal the peaches at the far end, while two cats patrol and traps wait. You have three lives. Dark, candlelit, realistic. Chinese and English text. Also: mouse and cat game, Man Han feast, obstacle run."><link rel="icon" href="data:,">
 <style>html,body{margin:0;height:100%;background:#1c1410;overflow:hidden;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none}canvas{display:block;position:absolute;inset:0;width:100%;height:100%}#ui{position:absolute;inset:0;pointer-events:none}#cut{position:absolute;inset:0;background:#140d09;opacity:0;pointer-events:none}</style>
 <canvas id="c"></canvas><div id="cut"></div><div id="ui"></div>
-<!-- 首屏不等脚本、字体和模型。失败时保留同一幅图，重试只刷新当前页一次。 -->
+<!-- 首屏不等脚本、字体和模型。下载停住时原地接着取。 -->
 <style>
 /* 不让首屏后面另一套加载动画、画布反复合成。切出首屏的同一帧恢复。 */
 body:has(#opening:not(.out):not([hidden])) :is(#c,#ui){visibility:hidden}
@@ -86,14 +86,169 @@ body:has(#opening:not(.out):not([hidden])) :is(#c,#ui){visibility:hidden}
 </div>
 </div>
 <script>
+// 唯一不能靠网页自己重取的是这段 HTML。所以先在页内管好连接，再取任何外部文件。
+window.feastLoad = (() => {
+  const now = () => performance.now(), sleep = ms => new Promise(f => setTimeout(f, ms));
+  const waiting = new Set(), busy = new Set(), highest = new Map(), stats = { bytes: 0, resumed: 0, switches: [], progress: now() };
+  const isolated = 'credentialless' in HTMLIFrameElement.prototype;
+  // 新连接也迟迟不送第一个字节时，逐次延长耐心。只要收到数据就恢复快速检查。
+  const patience = [2500, 4000, 6000, 10000];
+  let lane = 0, frame, last = 0, timer, quiet = 0;
+  const root = new URL('.', document.baseURI);
+  function pool(n) {
+    if (n < 2) return window;
+    if (!frame) {
+      // Chrome 的普通和无凭据两池都不通时，用同源空白子页的独立网络上下文。
+      const box = document.createElement('iframe');
+      box.hidden = true;
+      box.credentialless = true;
+      box.srcdoc = '<!doctype html><title></title>';
+      frame = new Promise(resolve => {
+        box.onload = () => resolve(box.contentWindow);
+        document.body.append(box);
+      });
+    }
+    return frame;
+  }
+  function change(reason) {
+    quiet = Math.min(quiet + 1, patience.length - 1);
+    lane = (lane + 1) % (isolated ? 4 : 2);
+    last = now();
+    stats.switches.push({ at: Math.round(last), lane, reason, pending: busy.size });
+    if (stats.switches.length > 50) stats.switches.shift();
+    // 先换池再取消旧流。所有尚未完成的读取随原来的 Promise 继续，已经完成的不用再取。
+    for (const c of busy) c.abort();
+  }
+  function watch() {
+    if (!busy.size) { timer = null; return; }
+    if (now() - last >= patience[quiet]) change('idle');
+    timer = setTimeout(watch, 200);
+  }
+  // 发布切换时清单和文件可能暂时错开。保留已经加载的模块和场景，原地重取缺项。
+  function missing() {
+    return new Promise(resolve => {
+      const wake = () => {
+        clearTimeout(t);
+        waiting.delete(wake);
+        if (!waiting.size) document.dispatchEvent(new Event('feast:resume'));
+        resolve();
+      };
+      const t = setTimeout(wake, 35000);
+      waiting.add(wake);
+      if (waiting.size === 1) document.dispatchEvent(new Event('feast:missing'));
+    });
+  }
+  function retry() {
+    for (const wake of waiting) wake();
+    // 慢网仍在进字节时，不因按了重试而中断正确的下载。
+    if (!busy.size) return;
+    const seen = last;
+    const again = () => { if (busy.size && last === seen) change('retry'); };
+    if (now() - seen > 1000) again();
+    else setTimeout(again, 1000 - (now() - seen));
+  }
+  async function bytes(path, options = {}, notify) {
+    const url = new URL(path, root);
+    if (url.origin !== root.origin) throw new Error('只支持同源下载');
+    const chunks = [];
+    let attempt = 0, length = 0, total = 0, validator = '', reported = 0, errors = 0;
+    const reset = () => { chunks.length = 0; length = total = 0; validator = ''; };
+    function receive(data) {
+      if (!data.byteLength) return;
+      last = now(); quiet = 0;
+      chunks.push(data);
+      length += data.byteLength;
+      // 传输是否活着看实际字节，进度只算超过本文件历史最高点的部分。
+      const high = highest.get(url.href) || 0;
+      if (length > high) {
+        highest.set(url.href, length);
+        stats.bytes += length - high;
+        stats.progress = last;
+      }
+      if (length > reported) {
+        notify?.(length - reported, total);
+        reported = length;
+      }
+    }
+    for (;;) {
+      const current = lane, ctrl = new AbortController();
+      if (!busy.size) last = now();
+      busy.add(ctrl);
+      if (!timer) watch();
+      let permanent = false;
+      try {
+        const headers = new Headers(options.headers);
+        if (length && validator && length < total) {
+          headers.set('Range', 'bytes=' + length + '-');
+          headers.set('If-Range', validator);
+        } else reset();
+        const host = await pool(current);
+        const r = await host.fetch(url.href, {
+          ...options, headers, signal: ctrl.signal, credentials: current % 2 ? 'omit' : 'same-origin',
+          cache: attempt++ ? 'no-store' : options.cache
+        });
+        if (r.status === 416 && length) { reset(); continue; }
+        if (!r.ok) {
+          permanent = r.status >= 400 && r.status < 500 && ![408, 429].includes(r.status);
+          throw new Error(r.status + ' ' + url);
+        }
+        const h = r.headers, encoding = h.get('content-encoding');
+        const plain = !encoding || encoding === 'identity';
+        const etag = h.get('etag'), tag = etag?.startsWith('"') ? etag : h.get('last-modified');
+        if (r.status === 206) {
+          const m = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(h.get('content-range'));
+          if (!length || !plain || !m || +m[1] !== length || +m[2] !== total - 1 ||
+              +m[3] !== total || (tag && tag !== validator)) {
+            reset(); ctrl.abort(); continue;
+          }
+          stats.resumed += length;
+        } else {
+          // 服务器忽略 Range 或资源更新，只替换这一个未完成文件。解压后字节不可作压缩流偏移。
+          reset();
+          if (plain) { total = +h.get('content-length'); validator = tag; }
+        }
+        if (!r.body) receive(new Uint8Array(await r.arrayBuffer()));
+        else {
+          const reader = r.body.getReader();
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            receive(value);
+          }
+        }
+        if (total && total !== length) throw new Error('传输不完整');
+        notify?.(0, length);
+        if (chunks.length === 1 && chunks[0].buffer instanceof ArrayBuffer && chunks[0].buffer.byteLength === length) return chunks[0].buffer;
+        const out = new Uint8Array(length);
+        let p = 0;
+        for (const chunk of chunks) { out.set(chunk, p); p += chunk.length; }
+        return out.buffer;
+      } catch (e) {
+        if (permanent) {
+          if (window.READY || window.S?.intro || url.pathname.includes('/assets/audio/')) throw e;
+          busy.delete(ctrl);
+          await missing();
+          continue;
+        }
+        if (!ctrl.signal.aborted) {
+          // 单个流出错不能拆掉仍有数据的其他流。快速失败时退避，避免一齐重试。
+          if (busy.size === 1 && current === lane) change('error');
+          await sleep(Math.min(3000, 250 * 2 ** Math.min(errors++, 4)));
+        }
+      } finally { busy.delete(ctrl); }
+    }
+  }
+  return { bytes, retry, stats };
+})();
+</script>
+<script>
 (() => {
   const el = document.getElementById('opening'), retry = document.getElementById('retry');
   const zh = document.getElementById('goal'), en = document.getElementById('goal-en');
-  const line = el.querySelector('.line'), key = 'feast.retryAt';
-  let timer, waitingGPU = false, activity = performance.now(), last = '', wasShown = false, pushed = 0;
-  const clearRetry = () => { try { sessionStorage.removeItem(key); } catch {} };
+  const line = el.querySelector('.line');
+  let timer, waitingGPU = false, wasShown = false, pushed = 0;
+  let restore;
   const fail = () => {
-    clearInterval(timer);
     if (el.classList.contains('failed')) return;
     el.hidden = false; el.className = 'failed';
     zh.textContent = '没能摆好这桌菜';
@@ -101,19 +256,33 @@ body:has(#opening:not(.out):not([hidden])) :is(#c,#ui){visibility:hidden}
     retry.hidden = false;
     retry.focus();
   };
-  retry.addEventListener('click', () => { retry.disabled = true; clearRetry(); location.reload(); }, { once: true });
+  document.addEventListener('feast:missing', () => {
+    const { className, hidden } = el, title = zh.textContent, sub = en.textContent;
+    restore = () => {
+      el.className = className; el.hidden = hidden;
+      zh.textContent = title; en.textContent = sub;
+      retry.hidden = !el.classList.contains('waiting');
+      restore = null;
+    };
+    fail();
+  });
+  document.addEventListener('feast:resume', () => restore?.());
+  retry.addEventListener('click', () => {
+    // 等待和网络错误都保留当前文档。仅在游戏程序本身崩溃时才重新启动。
+    if (!window.ERR || restore) feastLoad.retry();
+    else location.reload();
+  });
   document.addEventListener('feast:failed', fail);
   document.addEventListener('feast:display', e => {
     waitingGPU = !e.detail;
-    if (!waitingGPU) activity = performance.now();
   });
   window.addEventListener('error', e => { if (e.target?.tagName === 'SCRIPT' && !window.READY) fail(); }, true);
   // 首屏与脚本下载独立。等人推门、后台挂起、浏览器正在恢复画面都不算下载卡住。
-  document.addEventListener('visibilitychange', () => { activity = performance.now(); });
   timer = setInterval(() => {
-    if (window.ERR) { fail(); return; }
+    if (restore) return;
+    if (window.ERR) { clearInterval(timer); fail(); return; }
     if (window.READY || window.S?.intro) {
-      clearInterval(timer); clearRetry(); el.classList.add('out'); return;
+      clearInterval(timer); el.classList.add('out'); return;
     }
     if (document.hidden) return;
     const now = performance.now();
@@ -123,7 +292,6 @@ body:has(#opening:not(.out):not([hidden])) :is(#c,#ui){visibility:hidden}
       pushed ||= now;
       if (now - pushed < 15000) return;
       el.hidden = false; el.classList.remove('out');
-      activity = now;
     }
     const v = document.querySelector('#fui .load')?.style.getPropertyValue('--p');
     if (v) line.style.setProperty('--progress', v);
@@ -135,38 +303,134 @@ body:has(#opening:not(.out):not([hidden])) :is(#c,#ui){visibility:hidden}
       en.textContent = waitingGPU ? 'Restoring the picture…' : 'Still preparing the feast…';
       el.classList.add('waiting'); retry.hidden = false;
     }
-    // 只认收到了字节或完成了步骤，不把加载条自己的动画当作进展。
-    const sig = [window.__BOOT_DL?.done || 0, window.__M?.length || 0, performance.getEntriesByType('resource').length].join('/');
-    if (last && last !== sig) activity = now;
-    last = sig;
-    if (waitingGPU || pushed || now - activity < 35000) return;
-    activity = now;
-    // 模块本身也可能没送到。整页重接最多一次；无法记录重接次数时交给玩家手动重试。
-    try {
-      const t = Date.now();
-      if (t - Number(sessionStorage.getItem(key)) < 600000) return;
-      sessionStorage.setItem(key, String(t));
-      if (sessionStorage.getItem(key) === String(t)) location.reload();
-    } catch {}
+    // 自动重取在连接内执行。推门、进入游戏、首屏计时结束都不影响后续下载。
   }, 100);
 })();
 </script>
 <script>
-// 下载场景模块时先启动独立的预热线程。档位仍由 pre.js 选，清单只下一份。
-if (typeof OffscreenCanvas !== 'undefined' && !new URLSearchParams(location.search).has('noprime')) {
-  // 浏览器把普通 worker 的脚本排在大模型后面，单独请求以便与入口代码一起到。
-  window.__workerCode = fetch('./src/prime.js', {priority:'high'}).then(r => {
-    if (!r.ok) throw new Error(r.status);
-    return r.blob();
-  }).then(b => {
-    const url = URL.createObjectURL(b);
-    try { return new Worker(url); } finally { URL.revokeObjectURL(url); }
-  }).catch(() => null);
-}
+// 所有依赖同一轮取。打包时只合并传输，不拼接作用域，循环引用和动态导入仍由浏览器处理。
+(async () => {
+  const net = window.feastLoad;
+  const href = (s, base = document.baseURI) => new URL(s, base).href;
+  const blob = (x, type = 'text/javascript') => URL.createObjectURL(new Blob([x], { type }));
+  const text = async file => new TextDecoder().decode(await net.bytes(file, { priority: 'low' }));
+  const three = 'vendor/three/three.module.js';
+  const addons = ['libs/meshopt_decoder.module', 'utils/BufferGeometryUtils', 'loaders/GLTFLoader'];
+  const files = `
+    alley alley_look assets audio banner cam cats config cup_push
+    cup_shot escape_end escape_hud escape_hunt escape_nooks escape_traps feast_ui fx game
+    hall hall_kit hide_cam hints intro intro_mouse layout lod loot
+    lost main mouse outside perf post pre reactions return_home
+    rng seethru shadows share snack_detail snacks song soup spin_cats
+    stage swat_cam taste tiles title_pose touch traps turntable uber
+    ui vessels view_baskets view_cats view_cats_arm view_cats_fire view_cats_mouth view_cats_push view_cats_spin
+    view_mouse view_mouse_fur view_snacks view_traps view_turntable world
+  `.trim().split(/\s+/).map(f => 'src/' + f + '.js');
+  const loaders = addons.map(name => 'vendor/three/jsm/' + name + '.js');
+  files.push('src/ui.css');
+  const pack = 'src/game.json';
+  const q = new URLSearchParams(location.search);
+  const imports = {}, path = name => href('src/' + name + '.js');
+  const fetchCode = async list => Object.fromEntries(await Promise.all(list.map(async key => [key, await text(key)])));
+  // 首次访问时先编着色器，不等场景模块。若已有自动降档记录，等 perf.js 确定档位。
+  async function prime(tier) {
+    if (q.has('noprime') || typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') return;
+    const cold = q.has('cold') ? globalThis.__COLD ||= Math.random().toFixed(6) : '';
+    try {
+      const source = net.bytes(`data/prime_${tier}.json`, { priority: 'high' });
+      source.catch(() => {});
+      const url = blob(await net.bytes('src/prime.js', {priority:'high'}));
+      let w;
+      try { w = new Worker(url); } finally { URL.revokeObjectURL(url); }
+      let resolve;
+      const done = new Promise(ok => { resolve = ok; });
+      let enough;
+      const heavy = new Promise(ok => { enough = ok; });
+      const task = { w, end: false, done, heavy };
+      const finish = (label, ok = false) => {
+        if (task.end) return;
+        clearTimeout(timeout);
+        task.end = true;
+        performance.mark('大门 先编的 ' + label);
+        if (!ok) {
+          // 预热失败只关掉本页自己的工作线程，交给主场景按原顺序编译。
+          w.terminate();
+          task.failed = true;
+        }
+        resolve();
+      };
+      let timeout;
+      w.onmessage = ({ data }) => {
+        if (task.end) return;
+        if (data.timing) { performance.mark('预编 ' + data.timing); return; }
+        if (data.heavy) return enough();
+        if (data.safe) return task.safe?.();
+        if (data.end) {
+          globalThis.__PRIME = data;
+          finish(data.n + ' 种', data.n > 0);
+        }
+      };
+      w.onerror = e => finish('没开成 ' + e.message);
+      source.then(buf => {
+        if (task.end) return;
+        timeout = setTimeout(() => finish('太慢，改由前台预热'), 15000);
+        w.postMessage({ buf, cold, low: tier === 'low', zero: performance.timeOrigin }, [buf]);
+      }).catch(e => finish('没下成 ' + e.message));
+      return task;
+    } catch (e) {
+      console.warn('着色器没有先编', e.message);
+    }
+  }
+
+  let warm;
+  net.warm = tier => warm ||= prime(tier);
+  let first = q.get('tier');
+  if (!first) {
+    try {
+      const manual = JSON.parse(localStorage.getItem('feast.tier'));
+      if (manual === 'low' || manual === 'high') first = manual;
+      else if (!localStorage.getItem('feast.auto2')) first = matchMedia('(pointer:coarse)').matches ? 'low' : 'high';
+    } catch {}
+  }
+  if (first) net.warm(first === 'low' ? 'low' : 'high');
+  net.manifest = net.bytes('assets/manifest.json', {priority:'high', cache:'no-cache'});
+  net.manifest.catch(() => {});
+  const [code, library, utils, menu, bots] = await Promise.all([
+    pack ? text(pack).then(JSON.parse) : fetchCode(files), text(three), fetchCode(loaders),
+    net.bytes('assets/menu.webp', { priority:'low' }),
+    q.has('bot') ? fetchCode(['src/bot.js','src/escape_bot.js']) : null
+  ]);
+  net.css = blob(code['src/ui.css'].replace('../assets/menu.webp', blob(menu, 'image/webp')), 'text/css');
+  delete code['src/ui.css'];
+  Object.assign(code, utils, bots);
+  imports.three = imports[href(three)] = blob(library);
+  // blob: 没有相对路径。保留原始地址作模块标识，资源和相对依赖按源文件所在目录解算。
+  imports[path('rng')] = blob(code['src/rng.js']);
+  const relative = /(\b(?:from\s*|import\s*\(\s*|import\s*))(['"])(\.\.?\/[^'"]+\.js)\2/g;
+  for (const [file, body] of Object.entries(code)) {
+    const url = href(file);
+    if (imports[url]) continue;
+    const js = body.replaceAll('import.meta.url', JSON.stringify(url))
+      .replace(relative, (_, prefix, quote, name) => {
+        const dst = href(name, url);
+        // Worker 不继承主页面的导入表。贴图线程只有 rng 一项依赖。
+        return prefix + JSON.stringify(file === 'src/tiles.js' ? imports[dst] : dst);
+      });
+    imports[url] = blob(js);
+  }
+  for (const name of addons) imports['three/addons/' + name + '.js'] = imports[href('vendor/three/jsm/' + name + '.js')];
+  net.tiles = imports[path('tiles')];
+  const map = document.createElement('script');
+  map.type = 'importmap';
+  map.textContent = JSON.stringify({ imports });
+  document.head.append(map);
+  const pre = await import(path('pre'));
+  window.__BOOT_DL = pre.progress;
+  pre.start().catch(pre.failBoot);
+  await import(path('main'));
+})().catch(e => {
+  window.ERR = String(e.stack || e);
+  document.dispatchEvent(new Event('feast:failed'));
+});
 </script>
-<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/addons/":"./vendor/three/jsm/"}}</script>
-<!-- 所有代码一开始就一起下，不用一层一层等 -->
-<link rel="modulepreload" href="./src/perf.js"><link rel="modulepreload" href="./src/pre.js"><link rel="modulepreload" fetchpriority="low" href="./vendor/three/three.module.js"><link rel="modulepreload" fetchpriority="low" href="./src/main.js"><link rel="modulepreload" fetchpriority="low" href="./src/uber.js"><link rel="modulepreload" fetchpriority="low" href="./src/config.js"><link rel="modulepreload" fetchpriority="low" href="./src/shadows.js"><link rel="modulepreload" fetchpriority="low" href="./src/world.js"><link rel="modulepreload" fetchpriority="low" href="./src/stage.js"><link rel="modulepreload" fetchpriority="low" href="./src/layout.js"><link rel="modulepreload" fetchpriority="low" href="./src/banner.js"><link rel="modulepreload" fetchpriority="low" href="./src/cats.js"><link rel="modulepreload" fetchpriority="low" href="./src/game.js"><link rel="modulepreload" fetchpriority="low" href="./src/mouse.js"><link rel="modulepreload" fetchpriority="low" href="./src/view_mouse.js"><link rel="modulepreload" fetchpriority="low" href="./src/view_traps.js"><link rel="modulepreload" fetchpriority="low" href="./src/cam.js"><link rel="modulepreload" fetchpriority="low" href="./src/seethru.js"><link rel="modulepreload" fetchpriority="low" href="./src/post.js"><link rel="modulepreload" fetchpriority="low" href="./src/lod.js"><link rel="modulepreload" fetchpriority="low" href="./src/vessels.js"><link rel="modulepreload" fetchpriority="low" href="./src/tiles.js"><link rel="modulepreload" fetchpriority="low" href="./src/rng.js"><link rel="modulepreload" fetchpriority="low" href="./src/soup.js"><link rel="modulepreload" fetchpriority="low" href="./src/traps.js"><link rel="modulepreload" fetchpriority="low" href="./src/view_mouse_fur.js"><link rel="modulepreload" fetchpriority="low" href="./vendor/three/jsm/utils/BufferGeometryUtils.js"><link rel="modulepreload" fetchpriority="low" href="./src/ui.js"><link rel="modulepreload" fetchpriority="low" href="./src/hints.js"><link rel="modulepreload" fetchpriority="low" href="./src/lost.js"><link rel="modulepreload" fetchpriority="low" href="./src/title_pose.js"><link rel="modulepreload" fetchpriority="low" href="./src/intro.js"><link rel="modulepreload" fetchpriority="low" href="./src/alley.js"><link rel="modulepreload" fetchpriority="low" href="./src/alley_look.js"><link rel="modulepreload" fetchpriority="low" href="./src/intro_mouse.js"><link rel="modulepreload" fetchpriority="low" href="./src/outside.js"><link rel="modulepreload" fetchpriority="low" href="./src/hall_kit.js"><link rel="modulepreload" fetchpriority="low" href="./src/hall.js"><link rel="modulepreload" fetchpriority="low" href="./vendor/three/jsm/loaders/GLTFLoader.js"><link rel="modulepreload" fetchpriority="low" href="./vendor/three/jsm/libs/meshopt_decoder.module.js"><link rel="modulepreload" fetchpriority="low" href="./src/assets.js"><link rel="modulepreload" fetchpriority="low" href="./src/view_cats.js"><link rel="modulepreload" fetchpriority="low" href="./src/view_cats_mouth.js"><link rel="modulepreload" fetchpriority="low" href="./src/view_cats_arm.js"><link rel="modulepreload" fetchpriority="low" href="./src/view_cats_fire.js"><link rel="modulepreload" fetchpriority="low" href="./src/fx.js"><link rel="modulepreload" fetchpriority="low" href="./src/audio.js"><link rel="modulepreload" fetchpriority="low" href="./src/touch.js"><link rel="modulepreload" fetchpriority="low" href="./src/snacks.js"><link rel="modulepreload" fetchpriority="low" href="./src/feast_ui.js"><link rel="modulepreload" fetchpriority="low" href="./src/loot.js"><link rel="modulepreload" fetchpriority="low" href="./src/taste.js"><link rel="modulepreload" fetchpriority="low" href="./src/view_snacks.js"><link rel="modulepreload" fetchpriority="low" href="./src/view_baskets.js">
-<link rel="modulepreload" fetchpriority="low" href="./src/share.js"><link rel="modulepreload" fetchpriority="low" href="./src/snack_detail.js"><link rel="modulepreload" fetchpriority="low" href="./src/view_cats_spin.js">
-<script type="module">import { start, failBoot, progress } from "./src/pre.js"; window.__BOOT_DL = progress; start().catch(failBoot);</script>
-<script type="module" src="./src/main.js"></script></html>
+</html>

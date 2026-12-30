@@ -12,7 +12,7 @@ import { makeFeast } from './feast_ui.js';
 import { makeAlbum } from './share.js';
 import { SECTIONS } from './layout.js';
 const HEAD = '<svg viewBox="0 0 32 32"><circle cx="8.6" cy="9.6" r="6" fill="#d9c3a2" stroke="#2a1712" stroke-width="1.5"/><circle cx="23.4" cy="9.6" r="6" fill="#d9c3a2" stroke="#2a1712" stroke-width="1.5"/><circle cx="8.6" cy="9.9" r="3.3" fill="#e98f7e"/><circle cx="23.4" cy="9.9" r="3.3" fill="#e98f7e"/><path d="M16 8.4c6.4 0 9.8 4.4 9.8 9.4 0 5.3-4.4 9.6-9.8 10.4-5.4-.8-9.8-5.1-9.8-10.4 0-5 3.4-9.4 9.8-9.4Z" fill="#fbf1dc" stroke="#2a1712" stroke-width="1.5"/><circle cx="12.1" cy="17.4" r="1.9" fill="#2a1712"/><circle cx="19.9" cy="17.4" r="1.9" fill="#2a1712"/><circle cx="12.7" cy="16.7" r=".6" fill="#fff"/><circle cx="20.5" cy="16.7" r=".6" fill="#fff"/><ellipse cx="16" cy="23.3" rx="1.9" ry="1.4" fill="#c42a1e"/></svg>';
-const css = new URL('./ui.css', import.meta.url).href;
+const css = globalThis.feastLoad?.css || new URL('./ui.css', import.meta.url).href;
 const NUM = ['一', '二', '三', '四', '五'], SEC = SECTIONS.map(s => [s.zh, s.en]);
 const FAIL = { swatted: ['被拍到了', 'Swatted'], cat: ['被发现了', 'Spotted'], trap: ['夹住了', 'Snapped'], basket: ['扣住了', 'Steamed'], soup: ['煮熟了', 'Boiled'], ball: ['粘上了', 'Rolled over'], fall: ['掉下去了', 'Overboard'] };
 // 教人玩的话。hide 按挡着的是什么说

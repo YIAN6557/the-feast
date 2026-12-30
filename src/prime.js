@@ -78,6 +78,7 @@ async function go({ buf, cold, low, zero }) {
   const inset = target(gl.RGBA8), mirror = target(gl.RGBA16F);
   gl.viewport(0, 0, 8, 8); gl.enable(gl.DEPTH_TEST); const T = []; let n = 0;
   for (let i = 0; i < J.list.length; i++) {
+    if (low && i === 21) postMessage({ heavy: true });
     const t0 = performance.now();
     // 第一轮先送到第一份餐具程序。让它在鼠和门口准备时并行链接。
     link(Math.max(10, i + 4));

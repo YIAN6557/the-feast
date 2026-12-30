@@ -958,9 +958,14 @@ function seatShade(n) {
   return o;
 }
 
+import { early, fetchBytes } from './pre.js';
 export async function makeCatsView(scene, tier = 'high', opt = {}) {
   const L = new GLTFLoader(), base = opt.base || new URL('../assets/cats/', import.meta.url).href, ids = opt.ids || ['orange', 'black'], view = {}, eyes = {}, spots = {}, shades = {};
-  await Promise.all(ids.map(async id => { view[id] = new CatView(id, await L.loadAsync(`${base}${id}_${tier === 'low' ? 'low' : 'high'}.glb`), tier); }));
+  await Promise.all(ids.map(async id => {
+    const url = `${base}${id}_${tier === 'low' ? 'low' : 'high'}.glb`;
+    const b = await early(url) || await fetchBytes(url);
+    view[id] = new CatView(id, await L.parseAsync(b, base), tier);
+  }));
   for (const id of ids) { scene.add(view[id].g); view[id].g.traverse(o => { for (const m of [].concat(o.material || [])) if (m.isMeshStandardMaterial) {
       m.defines = { ...m.defines, NO_GAZE: 1 };
       if (m.onBeforeCompile === THREE.Material.prototype.onBeforeCompile) catDetail(m, view[id].F, 0);

@@ -10,7 +10,7 @@
 // 朝向：虾、螃蟹、鸭子、凤凰头朝 +Z；桂鱼、糖葫芦长边沿 Z（鱼头朝 +Z）；龙虾长边沿 X（钳子朝 -X）；饺子、春卷、虾饺长边沿 X。
 // 场景里第一盏平行光要是太阳（面皮、豆腐的透光只认它）。
 import { LOD, setLevels, hookMesh } from './lod.js';
-import * as THREE from 'three'; import { early } from './pre.js'; import { Kin } from './uber.js';
+import * as THREE from 'three'; import { early, fetchBytes } from './pre.js'; import { Kin } from './uber.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 // 一件菜占画面高多少以下换中、换远：清单里记着每样粗了以后差多少（lodErr，占自己大小的几成），换成屏幕上差不到 3、4 个像素才换，所以差得多的（凤凰、螃蟹）晚换，圆滑的（叉烧包、麻球）早换
@@ -106,7 +106,11 @@ function material(gl, c, tier) {
 }
 
 const loader = new GLTFLoader(); loader.setMeshoptDecoder(MeshoptDecoder);
-async function bytes(url, on) { { const b = await early(url); if (b) { on(b.byteLength); return b; } } /* pre.js 一打开就在下的 */ const r = await fetch(url); if (!r.ok) throw new Error(`模型没下载到（${r.status}）：${url}`); if (!r.body) { const b = await r.arrayBuffer(); on(b.byteLength); return b; } const rd = r.body.getReader(), l = []; let n = 0; for (;;) { const { done, value } = await rd.read(); if (done) break; l.push(value); n += value.length; on(value.length); } const o = new Uint8Array(n); let p = 0; for (const c of l) { o.set(c, p); p += c.length; } return o.buffer; }
+async function bytes(url, on) {
+  const b = await early(url) || await fetchBytes(url);
+  on(b.byteLength);
+  return b;
+}
 async function one(name, tier, on) {
   const e = MAN.items[name], g = await loader.parseAsync(await bytes(`${BASE}${tier}/${name}.glb?v=${MAN.v || 0}`, on), BASE); const all = []; let src = null; g.scene.updateMatrixWorld(true); g.scene.traverse(o => { if (o.isMesh) all.push(o); }); src = all[0]; if (!src || all.length !== 3) throw new Error(name + ' 里的网格不对（应当是近、中、远三套）');
   // 压缩过的整数坐标换回最长边 = 1 的小数，矩阵就不用再带一层
@@ -119,7 +123,7 @@ async function one(name, tier, on) {
   for (const k of ['map', 'normalMap', 'roughnessMap']) { const t = src.material[k]; if (!t || !t.image) throw new Error(`${name} 缺贴图 ${k}`); t.repeat.set(rep, 1); t.offset.set(0, 0); t.rotation = 0; t.updateMatrix(); }
   return { geo, mat: material(src.material, e.mat || {}, tier) };
 }
-let manP = null; const manifest = () => manP ??= (async () => await early(BASE + 'manifest.json') || fetch(BASE + 'manifest.json', { cache: 'no-cache' }).then(r => { if (!r.ok) throw new Error('没有模型清单 assets/manifest.json'); return r.arrayBuffer(); }))().then(b => { MAN = JSON.parse(new TextDecoder().decode(b)); NAMES = namesOf('food'); });
+let manP = null; const manifest = () => manP ??= (async () => await early(BASE + 'manifest.json') || fetchBytes(BASE + 'manifest.json', { cache: 'no-cache' }))().then(b => { MAN = JSON.parse(new TextDecoder().decode(b)); NAMES = namesOf('food'); });
 export const namesOf = set => Object.keys(MAN.items).filter(k => (MAN.items[k].set || 'food') === set), infoOf = name => MAN.items[name];
 async function fetchTier(tier, onProgress, names) {
   await manifest();

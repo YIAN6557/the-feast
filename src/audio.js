@@ -1,3 +1,10 @@
+// 只接管游戏自己的静态文件。试听者指定的外部曲子沿用原来的 fetch。
+async function audioBytes(url) {
+  if (globalThis.feastLoad && new URL(url, location.href).origin === location.origin) return feastLoad.bytes(url);
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(r.status + ' ' + url);
+  return r.arrayBuffer();
+}
 // 《满汉全席》第二版的声音：夜里又大又空的石头大厅，偷偷摸摸、好笑。用法：
 //   const audio = createAudio();                        // 自己会听点击、按键来解锁（浏览器规定要用户动一下才能出声）；也可以手动 audio.unlock()
 //   audio.preload();                                    // 加载页的时候先把文件下载、解码好，解锁以后马上有声；await 它可以等到全部备好
@@ -188,9 +195,7 @@ export function createAudio(base = new URL('../assets/audio/', import.meta.url).
     else active++;
     try {
       if (!f.startsWith('song_')) return await fromPack(base, f, bridge.includes(clip(f)) ? 'bridge' : later.includes(clip(f)) ? 'later' : 'rest');
-      const r = await fetch(base + f);
-      if (!r.ok) throw new Error(`${r.status} ${f}`);
-      return await r.arrayBuffer();
+      return await audioBytes(base + f);
     } finally { if (line.length) line.shift()(); else active--; }
   }
   const load = f => {
@@ -595,8 +600,7 @@ export function createAudio(base = new URL('../assets/audio/', import.meta.url).
     const me = song = { url, a: ctx.createGain(), offset: 0 };
     me.a.gain.value = vol; me.a.connect(score);
     try {
-      const r = await fetch(url); if (!r.ok) throw new Error(r.status + ' ' + url);
-      const b = await decode(await r.arrayBuffer());
+      const b = await decode(await audioBytes(url));
       if (song === me) me.buffer = b;
     } catch (e) {
       if (song !== me) return;
@@ -647,4 +651,4 @@ export function createAudio(base = new URL('../assets/audio/', import.meta.url).
 }
 
 const packs = {}; // 一包下一次就够；没下成，下回再试
-function fromPack(base, f, k) { packs[k] ??= fetch(base + k + '.bin').then(r => { if (!r.ok) throw new Error(r.status + ' ' + k + '.bin'); return r.arrayBuffer(); }).then(b => { const n = new DataView(b).getUint32(0, true); return { b, o: 4 + n, idx: JSON.parse(new TextDecoder().decode(new Uint8Array(b, 4, n))) }; }).catch(e => { delete packs[k]; throw e; }); return packs[k].then(({ b, o, idx }) => { const e = idx[f]; if (!e) throw new Error('404 ' + f); return b.slice(o + e[0], o + e[0] + e[1]); }); }
+function fromPack(base, f, k) { packs[k] ??= audioBytes(base + k + '.bin').then(b => { const n = new DataView(b).getUint32(0, true); return { b, o: 4 + n, idx: JSON.parse(new TextDecoder().decode(new Uint8Array(b, 4, n))) }; }).catch(e => { delete packs[k]; throw e; }); return packs[k].then(({ b, o, idx }) => { const e = idx[f]; if (!e) throw new Error('404 ' + f); return b.slice(o + e[0], o + e[0] + e[1]); }); }

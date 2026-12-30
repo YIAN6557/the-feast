@@ -4,11 +4,11 @@
 // 五排灯各有一张烘好的光（带砖缝、柱子、坛子的影子），亮多少就加多少；离灯近的先亮，慢慢往外爬。
 // 湿地、黑釉、铜、漆里映的东西不另画一遍场景：顺着反射的方向算它打到哪面墙、哪盏灯、圆门的哪一格。
 import * as THREE from 'three'; import { OUT } from './post.js';
-import { fetchBytes } from './pre.js';
+import { early, fetchBytes } from './pre.js';
 const at = (tier, f) => new URL(`../assets/alley/${tier === 'low' ? 'low' : 'high'}/${f}`, import.meta.url).href;
 // 门开后资源也可能只来半张。下载和首屏共用无进展重试，交给浏览器异步解码和翻转。
 export async function alleyTexture(url) {
-  const bytes = await fetchBytes(url);
+  const bytes = await early(url) || await fetchBytes(url);
   const image = await createImageBitmap(new Blob([bytes], { type: 'image/webp' }), {
     imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none'
   });

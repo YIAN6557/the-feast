@@ -39,7 +39,7 @@ function exterior(tier) {
     for (const layer of ['c','n','g']) files.push(part + '_' + layer + '.low.webp');
   for (const key of ['farA_c','farA_g','farB_c','farB_g','cloudB','cloudF','pano','pine','sky','moon','env','detail','crack','front'])
     files.push(key + '.' + tier + '.webp');
-  for (const file of files) ask(here('assets/outside/' + file), 115, { first:true });
+  for (const file of files) ask(here('assets/outside/' + file), 115, { first:true, uses:file.startsWith('detail.') ? 2 : 1 });
 }
 export const tierOf = () => q.get('tier') || startTier({ phone: matchMedia('(pointer:coarse)').matches });
 let hold = null; // 古堡还在搭的时候，大厅和菜的模型先别拆包：一件件拆会占着主线程，大门就慢了
@@ -55,46 +55,21 @@ function pump() {
 }
 // 连接停住或只送到半截，不让这个文件永远占着下载队列。慢但一直在下则继续等。
 export async function fetchBytes(url, options, e) {
-  for (let attempt = 0; ; attempt++) {
-    const ctrl = new AbortController(), idle = 18000;
-    let last = performance.now(), n = 0, timer, permanent = false;
-    const tick = () => {
-      const left = last + idle - performance.now();
-      if (left > 0) timer = setTimeout(tick, left); else ctrl.abort();
-    };
-    timer = setTimeout(tick, idle);
-    try {
-      const r = await fetch(url, { ...options, signal: ctrl.signal });
-      if (!r.ok) { permanent = r.status < 500; throw new Error(r.status + ' ' + url); }
-      const len = +r.headers.get('content-length');
-      if (e && len && !r.headers.get('content-encoding')) size(e, len);
-      last = performance.now();
-      if (!r.body) {
-        const b = await r.arrayBuffer();
-        if (e) { size(e, b.byteLength); add(e, b.byteLength); }
-        return b;
-      }
-      const rd = r.body.getReader(), chunks = [];
-      for (;;) {
-        const { done, value } = await rd.read();
-        if (done) break;
-        chunks.push(value); n += value.length; if (e) add(e, value.length); last = performance.now();
-      }
-      if (e) size(e, n);
-      const out = new Uint8Array(n);
-      let p = 0; for (const c of chunks) { out.set(c, p); p += c.length; }
-      return out.buffer;
-    } catch (error) {
-      if (n && e) add(e, -n);
-      if (permanent || attempt) throw error;
-      console.warn('下载中断，重试一次', String(url), error.message);
-    } finally { clearTimeout(timer); }
-  }
+  if (globalThis.feastLoad) return feastLoad.bytes(url, options, e && ((delta, total) => {
+    if (total) size(e, total);
+    if (delta) add(e, delta);
+  }));
+  // 单独预览模型时没有首页加载器。
+  const r = await fetch(url, options);
+  if (!r.ok) throw new Error(r.status + ' ' + url);
+  const bytes = await r.arrayBuffer();
+  if (e) { size(e, bytes.byteLength); add(e, bytes.byteLength); }
+  return bytes;
 }
 const get = e => fetchBytes(e.u, { priority: e.first ? 'high' : 'low', ...e.o }, e);
 const size = (e, b) => { P.all += b - e.b; if (e.first) P.first += b - e.b; e.b = b; }, add = (e, n) => { P.done += n; if (e.first) P.firstDone += n; P.t1 = performance.now(); };
-// uses：会被拿几次；keep=false：只是先下进浏览器的缓存，用的人照常自己取（贴图、猫）
-function ask(u, kb, { first = false, uses = 1, keep = true, now = false, o } = {}) {
+// uses：会被拿几次
+function ask(u, kb, { first = false, uses = 1, now = false, o } = {}) {
   if (got.has(u)) return;
   const e = { u, first, o, b: 0 };
   size(e, kb * 1024);
@@ -103,7 +78,7 @@ function ask(u, kb, { first = false, uses = 1, keep = true, now = false, o } = {
     console.warn('先下没成，用到时再下一次', x.message);
     return null;
   });
-  if (keep) got.set(u, { p, n: uses, first });
+  got.set(u, { p, n: uses, first });
   if (now) get(e).then(e.ok, e.no);
   else if (first && u.includes('/mouse.glb')) want.unshift(e);
   else want.push(e);
@@ -113,16 +88,19 @@ export function start() {
   if (begun) return begun; const tier = tierOf() === 'low' ? 'low' : 'high', hi = tier === 'high', film = !q.has('skip') && !q.has('still'); P.t0 = performance.now();
   prime(tier);
   // 清单只读一次。提前知道鼠的版本号，和大门一起交给浏览器，模型本身仍等入口代码。
-  const manifest = ask(here('assets/manifest.json'), 12, { first: true, now: true, o: { cache: 'no-cache' } });
+  const manifest = globalThis.feastLoad?.manifest;
+  if (manifest) {
+    got.set(here('assets/manifest.json'), { p: manifest, n: 1, first: true });
+    delete feastLoad.manifest;
+  }
+  const pending = manifest || ask(here('assets/manifest.json'), 12, { first: true, now: true, o: { cache: 'no-cache' } });
   if (film) exterior(tier);
-  for (const [k, b] of [['wall_c', hi ? 54 : 14], ['wall_n', hi ? 19 : 9]]) ask(here(`assets/place/${tier}/${k}.webp`), b, { first: true, keep: false });
-  // 程序文件（index.html 里提前下的那些）没到齐以前先别下模型：抢了路，整个页面都要晚开工。最多等 0.94 秒
-  const code = [...document.querySelectorAll('link[rel=modulepreload]')].filter(l => !performance.getEntriesByName(l.href).length).map(l => new Promise(f => { l.addEventListener('load', f); l.addEventListener('error', f); })), clear = Promise.race([Promise.all(code), new Promise(f => setTimeout(f, 940))]);
-  return begun = (async () => { await clear; // 清单到了才知道有哪些菜：大厅的柱子、老鼠、猫、菜，大的在前
-    const b = await manifest;
+  for (const [k, b] of [['wall_c', hi ? 54 : 14], ['wall_n', hi ? 19 : 9]]) ask(here(`assets/place/${tier}/${k}.webp`), b, { first: true });
+  return begun = (async () => {
+    const b = await pending;
     if (!b) { pump(); return; }
     const M = JSON.parse(new TextDecoder().decode(b)), v = `?v=${M.v || 0}`; ask(here(`assets/${tier}/mouse.glb${v}`), M.mouse[tier].b / 1024, { first: true, uses: 2 }); /* 老鼠在大门口就要出场：开场一只，桌上一只 */ ask(here(`assets/place/${tier}/dragonpillar2.glb`), hi ? 424 : 170); if (hi) ask(here('assets/place/high/dragonpillar2_lod.bin'), 21); for (const k of film ? Object.keys(GATE) : ['brazier2','lantern2']) ask(here(`assets/place/${tier}/${k}.glb`), GATE[k][hi ? 0 : 1], { uses:film && k!=='winejar' ? 2 : 1 });
-    for (const [k, e] of Object.entries(M.items).filter(([, e]) => ['food', 'table'].includes(e.set || 'food')).sort((a, b) => b[1][tier].b - a[1][tier].b)) ask(here(`assets/${tier}/${k}.glb${v}`), e[tier].b / 1024); for (const [id, b] of [['orange', hi ? 380 : 311], ['black', hi ? 351 : 317]]) ask(here(`assets/cats/${id}_${tier}.glb`), b, { keep: false }); pump();
+    for (const [k, e] of Object.entries(M.items).filter(([, e]) => ['food', 'table'].includes(e.set || 'food')).sort((a, b) => b[1][tier].b - a[1][tier].b)) ask(here(`assets/${tier}/${k}.glb${v}`), e[tier].b / 1024); for (const [id, b] of [['orange', hi ? 380 : 311], ['black', hi ? 351 : 317]]) ask(here(`assets/cats/${id}_${tier}.glb`), b); pump();
   })();
 }
 const sleep = ms => new Promise(f => setTimeout(f, ms || 0)), clamp = (x, a = 0, b = 1) => x < a ? a : x > b ? b : x;
@@ -140,49 +118,11 @@ export async function pausePrime() {
   return () => hush(false);
 }
 async function prime(tier) {
-  if (q.has('noprime') || typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') return;
-  const cold = q.has('cold') ? globalThis.__COLD ||= Math.random().toFixed(6) : '';
-  try {
-    const source = fetch(here(`data/prime_${tier}.json`), { priority: 'high' }).then(r => {
-      if (!r.ok) throw new Error(r.status);
-      return r.arrayBuffer();
-    });
-    source.catch(() => {});
-    const w = await globalThis.__workerCode || new Worker(new URL('./prime.js', import.meta.url));
-    delete globalThis.__workerCode;
-    let resolve;
-    const done = new Promise(ok => { resolve = ok; });
-    const task = PW = { w, end: false, done };
-    const finish = (label, ok = false) => {
-      if (task.end) return;
-      clearTimeout(timeout);
-      task.end = true;
-      performance.mark('大门 先编的 ' + label);
-      if (!ok) {
-        // 预热失败只关掉本页自己的工作线程，交给主场景按原顺序编译。
-        w.terminate();
-        PW = null;
-      }
-      resolve();
-    };
-    const timeout = setTimeout(() => finish('太慢，改由前台预热'), 15000);
-    w.onmessage = ({ data }) => {
-      if (task.end) return;
-      if (data.timing) { performance.mark('预编 ' + data.timing); return; }
-      if (data.safe) return task.safe?.();
-      if (data.end) {
-        globalThis.__PRIME = data;
-        finish(data.n + ' 种', data.n > 0);
-      }
-    };
-    w.onerror = e => finish('没开成 ' + e.message);
-    source.then(buf => {
-      if (!task.end) w.postMessage({ buf, cold, low: tier === 'low', zero: performance.timeOrigin }, [buf]);
-    }).catch(e => finish('没下成 ' + e.message));
-  } catch (e) {
-    console.warn('着色器没有先编', e.message);
-    PW = null;
-  }
+  const task = await globalThis.feastLoad?.warm(tier);
+  if (!task || task.failed) return;
+  PW = task;
+  await task.done;
+  if (task.failed) PW = null;
 }
 
 export async function front({ r, tier, ui, bar, size, cold = 0, speed = 1, sound = true }) {
@@ -245,7 +185,14 @@ export async function front({ r, tier, ui, bar, size, cold = 0, speed = 1, sound
     clearInterval(id); bar.end(); mode = 'gate'; t0 = last = performance.now(); globalThis.__GATE = 1; requestAnimationFrame(loop); await new Promise(f => wait.unshift(f)); log('外景出画');
     if (failure) throw failure;
     dismissBoot();
-    more = I.more(api.rest, pausePrime).finally(() => hush(false)).then(() => { alleyReady = true; log('巷子编好了'); });
+    // 打包后巷子提前到。低档先让正在编的重材质用完门口等候时间，再逐帧传墙面。
+    const forAlley = async () => {
+      const left = 3150 - performance.now();
+      if (tier === 'low' && PW && !PW.end && left > 0 && !returning())
+        await Promise.race([PW.done, PW.heavy, sleep(left)]);
+      return pausePrime();
+    };
+    more = I.more(api.rest, forAlley).finally(() => hush(false)).then(() => { alleyReady = true; log('巷子编好了'); });
     more.catch(failBoot);
     const again = returning();
     if (!again) {
