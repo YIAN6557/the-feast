@@ -299,9 +299,9 @@ const heading = (al, side) => Math.atan2(-Math.sin(al), -side * Math.cos(al)); /
 const biteTime = c => c.biteAt ? c.t - c.biteAt : -1;
 // 按住为零，送嘴和最后咽下的时刻由规则决定。用菜名选动作，换碟、翻倍都不变。
 const pulse = (t, a, b, c, d) => seg(t, a, b) * (1 - seg(t, c, d));
-// 黑猫先看歪，橘猫慢一拍照着学。眯眼凑近，又猛地往另一边歪，两只爪始终搭在桌沿。
+// 轮到它看杯子的这一眼：看歪，眯眼凑近，临走又猛地往另一边歪。两只爪始终搭在桌沿。
 function puzzled(c) {
-  const w = c.cupWatch, t = c.trayTime - (c.side < 0 ? 0.27 : 0), up = seg(c.look, 0.55, 0.93);
+  const w = c.cupWatch, t = .84 + (w?.t ?? 9) * 1.28, up = seg(c.look, 0.55, 0.93);
   const cock = seg(t, 0.88, 1.26) * up, lean = pulse(t, 1.57, 1.99, 2.28, 2.56) * up;
   const snap = seg(t, 2.30, 2.55) * up, blink = pulse(t, 2.22, 2.29, 2.32, 2.40);
   const flick = pulse(t, 0.79, 0.88, 0.94, 1.11) + pulse(t, 2.38, 2.46, 2.58, 2.78);
@@ -335,6 +335,23 @@ function feeding(c, t) {
   const slip = round ? pulse(t, 0.01, 0.13, 0.15, 0.30) : 0;
   const sour = key === 'hawthorn' ? pulse(t, 0.76, 0.90, 1.06, 1.30) : 0;
   return { left, finish, first, brace, slip, sour, jaw, cheeks, full, gulp, lick, sweep, effort: chewy ? full : 0 };
+}
+// 没轮到看杯子的那只：舔舔爪子，或者打个哈欠。眼睛闭着、眯着，光也收了。
+function idling(o) {
+  const { k, t, d } = o, w = seg(t, 0, .42) * (1 - seg(t, d - .38, d));
+  if (k === 'yawn') return { w, yawn: seg(t, .16, .62) * (1 - seg(t, d - .62, d - .16)), paw: 0, lick: 0, sweep: 0 };
+  const q = (t - .40) / .43, n = Math.floor(q), f = q - n, on = q > 0 && t < d - .42; // 一下一下地舔，一下 0.43 秒
+  return { w, yawn: 0, paw: w, lick: on ? pulse(f, 0, .4, .52, .96) : 0, sweep: on ? lerp(-.7, .8, seg(f, .05, .9)) : 0, nod: on ? Math.sin(f * Math.PI) : 0 };
+}
+function groom(P, yaw, side, lip, out, D, rest) {
+  const ha = yaw + P.yaw, hd = D.pawC * D.S, w = rest.paw;
+  const o = P.p.clone().add(v0.set(Math.cos(ha) * hd, -D.pawY, -Math.sin(ha) * hd));
+  // 举到嘴边，贴着舌尖。嘴在哪照上一格的头算，头一点一点，爪子跟得上。
+  const [near, low, pit] = side < 0 ? [.60, .46, .95] : [.50, .38, 1.16], sg = side > 0 ? 1 : -1;
+  o.lerp(v1.copy(lip).addScaledVector(out, near).add(v2.set(0, .05 * rest.nod - low, 0)), w);
+  o.y += .5 * Math.sin(Math.PI * w);
+  P.hero = { o, b: lerp(D.paw0, D.paw * .66, w), yaw: P.yaw, pit: (pit + .10 * rest.nod) * w, roll: sg * .42 * w, sq: 0, sp: .14 * w, pole: V(-.35, lerp(1, -1, seg(w, .1, .5)), sg * .55) };
+  P.p.copy(o);
 }
 function scoop(c, P, yaw, ez, D, t, act) {
   const side = c.side, at = c.bait, ha = yaw + P.yaw, hd = D.pawC * D.S;
@@ -496,6 +513,7 @@ class CatView {
     this.food = c.st === 'bait' ? c.bait : null;
     const bite = this.foodT = this.food ? biteTime(c) : -1;
     const act = this.act = this.food ? feeding(c, bite) : null;
+    this.rest = c.lamp?.act && c.st === 'look' ? idling(c.lamp.act) : null;
     this.foodSide = c.side;
     const hold = holdTime(c, over);
     const D = this.D, k = this.k, x = this.x, side = c.side, st = c.st; this.t += dt; this.U.uTime.value = this.whisk.U.uTime.value = this.t; this.whisk.U.uTw.value = st === 'aim' ? 1 : 0; const mv = this.pz === null ? 0 : Math.abs(c.z - this.pz), run = Math.max(1, Math.abs(c.v || 0) / 5); if (mv < 1.5) this.dist += mv / (D.stride * Math.min(run, 2.2)); this.pz = c.z; const a = r => dt ? 1 - Math.exp(-dt * r) : 1; if (st !== this.lastSt) { this.lastSt = st; this.stT = 0; if (st === 'slap') this.sl = 0; } else { this.stT += dt; this.sl += dt; }
@@ -553,6 +571,11 @@ class CatView {
       if (p) p.p.x = lerp(p.p.x, side * (EDGE + .44), this.brace * p.k * p.k);
     }
     if (paws && c.cupPush) pushPaw(c,paws,yaw,ez,D);
+    const rest = this.rest;
+    if (rest?.paw > .002 && paws?.[side > 0 ? 1 : 0]) {
+      const M = m0.copy(this.g.matrix).multiply(this.hm).multiply(this.MO.F);
+      groom(paws[side > 0 ? 1 : 0], yaw, side, V(0, -.01, .02).applyMatrix4(M), V(0, 0, 1).transformDirection(M), D, rest);
+    }
     if (grab && paws?.[this.arm]) scoop(c, paws[this.arm], yaw, ez, D, bite, act);
     if (s !== null && paws && paws[this.arm]) {
       // o：爪子底的中心（世界）。home 按在桌沿上的老地方，over 举高，down 拍在老鼠身上，side2 抬起来甩
@@ -625,6 +648,17 @@ class CatView {
       this.whisk.U.uTw.value = 1.7 * sniff;
       this.MO.U.uMo.value.y = -.30 * sniff;
     } else if (this.doubt) { tr += side * 0.43 * this.doubt; tp += 0.14 * this.doubt; }
+    const lamp = hot || this.food || c.cupPush ? null : c.lamp;
+    if (lamp && lamp.k !== 'on') {
+      const y = lamp.k === 'turn' ? .6 : lamp.at?.y ?? .3;
+      tp = Math.atan2(y - 2.1, Math.hypot(dx, dz)) * .72 * gw;
+      if (lamp.k === 'ear') tr = side * .12 * seg(lamp.t, .05, .25);
+      if (rest) {
+        ty = lerp(ty, side * (rest.yawn ? .12 : .30) - k.body, rest.w); // 朝着桌面，两颊都露出来
+        tp = lerp(tp, rest.paw ? .02 - .16 * rest.nod : .10 + .44 * rest.yawn, rest.w);
+        tr = lerp(tr, side * (rest.paw ? .20 : -.10 * rest.yawn), rest.w);
+      }
+    }
     if (hu && !hot && !this.food) {
       // 找：头跟着光斑低下去，歪着脑袋；凑到跟前，鼻尖对着那一处一抽一抽
       const h = 1.8 + craneY(this.crane), down = Math.atan2(-h, Math.hypot(dx, dz));
@@ -668,8 +702,14 @@ class CatView {
     this.aboveRim = this.runningBack ? lerp(this.aboveRim||0, lift, a(21)) : 0;
     this.pose({ walk: this.walk, ph: this.dist, long: Math.min(1 + (run - 1) * 0.45, 1.5), u: brace, dy: (this.aboveRim + .60 * inspect - .085 * sniff + 1.18 * press + .19 * pull + craneY(this.crane) - .12 * this.whiff) / D.S, lurch: .22 * press, lean: -0.30 * Math.min(ll, 1) - 0.62 * Math.max(0, ll - 1) - 0.10 * this.peek - .26 * inspect - .36 * press - .16 * Math.min(1, this.crane), yaw: k.yaw, pit: k.pit, roll: k.roll, paws, feet: plant, wig, tail: st === 'stop' ? 0.25 : hot ? 0.3 : 1, neck: st === 'aim' ? 0.12 * Math.exp(-c.t * 7) : .58 * pull }); this.rig.flush(G);
     if (act) this.eatFace(bite, side);
+    else if (rest) {
+      this.MO.U.uMo.value.x = .96 * rest.yawn + .20 * rest.lick; this.MO.U.uMo.value.y = -.12 * rest.yawn;
+      const lick = Math.max(rest.lick, .34 * rest.yawn);
+      if (lick > .003) { this.tongue.visible = true; curl(this.tongue.geometry, side, { lick, first: false, sweep: rest.sweep }); this.tongue.matrix.multiplyMatrices(this.hm, this.MO.F); }
+      this.whisk.U.uTw.value = .5 * rest.lick + .3 * rest.yawn;
+    }
     // 眼珠
-    const gt = this.food ? V(gx, this.food.y + 0.14, gz).lerp(V(side * 3, 1.6, ez + 1), seg(bite, 0.18, 0.54)) : u > 0.3 ? V(gx, puzzled?.y ?? 0.3, gz) : st === 'stop' && T > 0.10 ? V(c.alert?.x ?? side * 2, 0.5, c.alert?.z ?? ez + this.sd * 2) : V(side * D.lane, BENCH + 3.4, ez + this.sd * 9); if (shake > 0.2 && this.pawW) gt.copy(this.pawW); this.look.copy(gt).applyMatrix4(inv).sub(this.eyeMid(V())).normalize(); this.sm.lerp(this.look, a(hot ? 40 : 16)).normalize(); this.setEyes();
+    const gt = this.food ? V(gx, this.food.y + 0.14, gz).lerp(V(side * 3, 1.6, ez + 1), seg(bite, 0.18, 0.54)) : u > 0.3 ? V(gx, puzzled?.y ?? (lamp ? lamp.k === 'turn' ? .6 : lamp.at?.y : 0) ?? 0.3, gz) : st === 'stop' && T > 0.10 ? V(c.alert?.x ?? side * 2, 0.5, c.alert?.z ?? ez + this.sd * 2) : V(side * D.lane, BENCH + 3.4, ez + this.sd * 9); if (shake > 0.2 && this.pawW) gt.copy(this.pawW); this.look.copy(gt).applyMatrix4(inv).sub(this.eyeMid(V())).normalize(); this.sm.lerp(this.look, a(hot ? 40 : 16)).normalize(); this.setEyes();
   }
   // 眼睛多亮：平时幽幽的，看见老鼠更亮；离得越远光晕越大，远处先看见四个亮点
   lights(dt, cam, c) {
@@ -692,6 +732,21 @@ class CatView {
     }
     else if (st === 'look') { open = D.squint; low = 0.80; tilt = 0.16; pu = 0.10 + 0.5 * clamp(c.sus || 0); eR = -0.25; eL = 0.25; }
     else if (st === 'down') { open = 0.5; pu = 0.12; eR = 0.35; eL = -0.35; }
+    if (st === 'look' && c.lamp && c.lamp.k !== 'on') {
+      // 没轮到它看：眼皮松着，耳朵闲闲地转。轮到了，近耳先立起来，远耳跟上，再睁圆眼。
+      const { k, t } = c.lamp, r = this.rest;
+      open = .72; low = .92; tilt = .04; pu = .24; eR = .34 * Math.sin(this.t * 1.1); eL = .34 * Math.sin(this.t * .9 + 1.7);
+      if (k !== 'idle') {
+        const lead = k === 'turn' ? 1 : seg(t, 0, .09), follow = k === 'turn' ? 1 : seg(t, .10, .24);
+        const near = inn * 1.45 * lead, far = inn * .62 * follow;
+        eR = inn < 0 ? near : far; eL = inn < 0 ? far : near; perk = lead; big = 1 + .06 * follow;
+        open = lerp(.72, 1.04, follow); low = 1; pu = lerp(.24, .52, follow); tilt = 0;
+      }
+      if (r) {
+        const shut = r.yawn ? seg(r.yawn, .1, .7) : .62 * r.w;
+        open = lerp(open, .05, shut); low = lerp(low, .30, shut); tilt = .14 * r.w; flat = .42 * r.yawn; eR += .5 * r.yawn; eL -= .5 * r.yawn;
+      }
+    }
     if (st === 'aim') { open = 1.16; low = 1.12; pu = 1; big = 1.24; flat = 1; puff = 1; tilt = -0.06; }
     if (s !== null && s > -FALL) { open = 1.0; low = 0.9; tilt = 0.2; pu = 0.9; big = 1.12; flat = 0.8; puff = 0.6; if (s > hold + 0.05) { const m = seg(s, hold + 0.05, hold + 0.3); open = lerp(1, 0.55, m); pu = lerp(0.9, 0.25, m); big = 1; flat = lerp(0.8, 0.35, m); puff = 0.3; tilt = lerp(0.2, -0.22, m); } }
     if (this.puzzled) {
@@ -991,8 +1046,8 @@ export async function makeCatsView(scene, tier = 'high', opt = {}) {
         const lk = c.look || 0; eyes[c.id].set(c.side * (7.6 - 0.9 * lk), -0.5 + 2.6 * lk, c.z + c.dir * 1.2);
         // 疑心只会上升几步，让歪头和耳动多停半拍。瞄准马上换成伏耳、举爪。
         const cup = !!game?.m?.cup && !game.win;
-        v.wait = cup && c.st === 'look' ? (c.sus > 0 ? 0.45 : Math.max(0, (v.wait || 0) - dt)) : 0;
-        v.puzzled = c.cupPush ? pushFace(c.cupPush) : cup && c.cupWatch && game.tray?.ride ? puzzled(c) : null;
+        v.wait = cup && c.st === 'look' && (!c.lamp || c.lamp.k === 'on') ? (c.sus > 0 ? 0.45 : Math.max(0, (v.wait || 0) - dt)) : 0;
+        v.puzzled = c.cupPush ? pushFace(c.cupPush) : cup && c.cupWatch?.still ? puzzled(c) : null;
         v.doubt = v.puzzled?.focus ?? seg(v.wait, 0, 0.23); v.hunt = hunting(c, game, v.t);
         const shot = c.side > 0 && cupShot(game);
         if (shot?.inspect > 0 && (c.st === 'look' || c.st === 'down')) {
@@ -1016,7 +1071,10 @@ export async function makeCatsView(scene, tier = 'high', opt = {}) {
         v.runningBack = !!game?.haul;
         v.returnHit = v.runningBack && game.over?.kind === 'cat';
         v.update(c, dt, camera, game?.over); v.arm3.tuck(v.g.matrix); v.lights(dt, camera, c);
-        const on = c.bonk > 0 || c.woozy > 0 || !c.gaze ? 0 : gaze * seg(lk, 0.6, 1) * (c.bait ? 1 - seg(biteTime(c), -0.05, 0.25) : 1), mem = setGaze(ci, c, on, dt, v.doubt, cup); sp.visible = on > 0.01; if (sp.visible) { const u = sp.material.uniforms, U = GAZE.U, k = ci * 12; u.R.value = U[k + 6]; v.eyeMid(u.E.value).applyMatrix4(v.g.matrix); u.G.value.set(U[k + 4], (c.bait?.y ?? 0) + 0.02, U[k + 5]); u.C.value.setRGB(U[k + 8], U[k + 9], U[k + 10]); u.T.value += dt; const q = camera?.position; let near = 1; if (q) { const A = u.E.value, B = u.G.value, t = clamp((q.x - A.x) * (B.x - A.x) + (q.y - A.y) * (B.y - A.y) + (q.z - A.z) * (B.z - A.z), 0, 1e9) / A.distanceToSquared(B), d = v0.copy(A).lerp(B, clamp(t)).distanceTo(q); near = lerp(0.35, 1, seg(d, 1.6, 3.6)); } u.K.value = on * near * (1.15 - 0.1 * mem.s - 0.77 * mem.h); }
+        // 没轮到的那只，光只剩淡淡一片，落在它看的东西上；闭上眼就没有。轮到了才亮起来，跟着转到杯子上。
+        const dim = !c.lamp || c.cupPush ? 1 : c.lamp.act ? 0 : c.lamp.k === 'on' || c.lamp.k === 'turn' ? 1 : .30;
+        v.dim = lerp(v.dim ?? dim, dim, dt ? 1 - Math.exp(-dt * (dim < (v.dim ?? 1) ? 15 : 11)) : 1);
+        const on = c.bonk > 0 || c.woozy > 0 || !c.gaze ? 0 : gaze * v.dim * seg(lk, 0.6, 1) * (c.bait ? 1 - seg(biteTime(c), -0.05, 0.25) : 1), mem = setGaze(ci, c, on, dt, v.doubt, cup); sp.visible = on > 0.01; if (sp.visible) { const u = sp.material.uniforms, U = GAZE.U, k = ci * 12; u.R.value = U[k + 6]; v.eyeMid(u.E.value).applyMatrix4(v.g.matrix); u.G.value.set(U[k + 4], (c.bait?.y ?? 0) + 0.02, U[k + 5]); u.C.value.setRGB(U[k + 8], U[k + 9], U[k + 10]); u.T.value += dt; const q = camera?.position; let near = 1; if (q) { const A = u.E.value, B = u.G.value, t = clamp((q.x - A.x) * (B.x - A.x) + (q.y - A.y) * (B.y - A.y) + (q.z - A.z) * (B.z - A.z), 0, 1e9) / A.distanceToSquared(B), d = v0.copy(A).lerp(B, clamp(t)).distanceTo(q); near = lerp(0.35, 1, seg(d, 1.6, 3.6)); } u.K.value = on * near * (1.15 - 0.1 * mem.s - 0.77 * mem.h); }
         if (sh) { const h = pawPower(c, game?.over), k = 0.7 * h, f = lerp(0.42, 0.10, h), g = lerp(1.5, 0.95, h); sh.visible = k > 0.01; if (sh.visible) { sh.position.set(c.hit.x, (c.hit.y || 0) + 0.025, c.hit.z); sh.rotation.y = Math.atan2(c.hit.x - c.side * 8, c.hit.z - (c.z + c.dir * 1.2)); sh.scale.set(g, 1, g); sh.material.uniforms.K.value = k; sh.material.uniforms.F.value = f; } }
         const q = (c.bonk - HIT) * WIN.bonk;
         if (q > LAND - 0.16) seat.setSeat(ci, v, q);

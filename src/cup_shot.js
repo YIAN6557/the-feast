@@ -14,7 +14,8 @@ export function cupShot(g) {
   if (!shot && !tray.ride) return null;
   const c = g.cats.find(c => c.side > 0);
   const watching = tray.ride > 0 && m.cup && !g.pk && !tray.push && c?.cupWatch?.seen;
-  if (!shot && watching && tray.ride > .65 && m.x > 2.26 && m.z < -32.02 &&
+  // 这一眼剩得够演完，才推近。
+  if (!shot && watching && c.cupWatch.left >= 1.15 && tray.ride > .65 && m.x > 2.26 && m.z < -32.02 &&
       Math.abs(m.z - c.z - c.dir * 1.2) < 2.35) {
     shot = { start: g.t, backs: g.backs };
     shots.set(tray, shot);

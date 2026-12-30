@@ -53,7 +53,7 @@ export function makeTouch(root) {
   const show = v => { el.classList.remove('prep','soon'); wanted = !!v; display(can && wanted); };
   const prepare = soon => { el.classList.add('prep'); el.classList.toggle('soon',soon); };
   const flush = () => { tap = dx = dy = 0; };
-  const actions = { cup: ['顶', 'Wear'], drop: ['放', 'Drop'], ribbon: ['拉', 'Pull'], steal: ['偷', 'Steal'], throw: ['扔', 'Throw'], bank: ['存', 'Drop'] };
+  const actions = { cup: ['顶', 'Wear'], drop: ['放', 'Drop'], ribbon: ['扯', 'Pull'], steal: ['偷', 'Steal'], throw: ['扔', 'Throw'], bank: ['存', 'Drop'] };
   const action = k => {
     if (k === label) return;
     label = k;

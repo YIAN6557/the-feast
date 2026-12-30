@@ -97,7 +97,7 @@ export class Bot {
   // 蹲：笨的反应慢，蹲晚一点，偶尔提前站起来
   crouch(on) { if (!on) { this.dk = null; return 0; } const n = this.n; if (!this.dk) this.dk = this.dumb ? [n + this.D() * 42, this.D() < 0.35 ? n + 60 + this.D() * 90 : 1e9] : [n, 1e9]; return n >= this.dk[0] && n < this.dk[1] ? KEY.duck : 0; }
   step() {
-    const g = this.g, m = g.m; this.n++; this.t += 1 / 60; this.hist.push(g.cats.map(c => ({ id: c.id, side: c.side, z: c.z, dir: c.dir, st: c.st, t: c.t, look: c.look, hx: c.hit.x, hz: c.hit.z, n: c.slaps, sus: c.sus }))); while (this.hist.length > this.lag + 1) this.hist.shift(); if (this.nb) { if (g.deaths.length > this.nd) this.burn(g.deaths[this.nd++]); this.learn(); } if (g.backs !== this.bk) { this.bk = g.backs; this.resync(); }
+    const g = this.g, m = g.m; this.n++; this.t += 1 / 60; this.hist.push(g.cats.map(c => ({ id: c.id, side: c.side, z: c.z, dir: c.dir, st: c.st, t: c.t, look: c.look, hx: c.hit.x, hz: c.hit.z, n: c.slaps, sus: c.sus, eye: c.lamp ? c.lamp.k !== 'idle' : null }))); while (this.hist.length > this.lag + 1) this.hist.shift(); if (this.nb) { if (g.deaths.length > this.nd) this.burn(g.deaths[this.nd++]); this.learn(); } if (g.backs !== this.bk) { this.bk = g.backs; this.resync(); }
     this.dv += ((this.R() - 0.5) * 9 - this.drift * 2.2 - this.dv * 1.6) / 60; this.drift = clamp(this.drift + this.dv / 60 * 3, -0.42, 0.42); this.turned = false; this.wantLow = false; let k = this.think(); if (this.loot) k = this.interact(k); if (!this.wantLow) this.crouch(false); if (this.low && !this.g.near) k = (k & ~KEY.run) | KEY.duck; if (!this.turned) this.turnTo(null); return this.nb ? this.fingers(k) : { k, yaw: r4(this.yaw), pitch: 0 };
   }
   // 路过也能边走边拿。看猫仍有 0.35 秒反应时间，不读未来的落爪位置。
@@ -239,7 +239,8 @@ export class Bot {
     if (s.grab === 'win' && Math.hypot(m.x - GOAL.x, m.z - GOAL.z) > 1.55) return this.follow(GOAL.x, GOAL.z + 1.1, 1).k; if (s.grab === 'cup' && !m.cup && Math.hypot(m.x - CUP.x, m.z - CUP.z) > 0.9) return this.follow(CUP.x, CUP.z + 0.62, 0).k;
     if (s.grab) { this.press++; if (this.press > 4 && this.press % 30 < 4) return KEY.grab; if (this.press % 30 === 10 && (s.grab === 'cup' ? m.cup : g.win)) { this.press = 0; return this.next(); } if (this.press > 90) { this.press = 0; return s.grab === 'cup' ? this.next() : 0; } return 0; }
     if (s.cup) {
-      const c = this.cats().some(c => Math.abs(c.z - m.z) < KIND[c.id].far + 1.5 && (c.st === 'look' || c.st === 'stop' && c.t > (this.dumb ? 0 : 0.35)));
+      // 顶杯坐盘以后看得见的只有这几样：哪只猫的耳朵动了、头转过来了、光斑在不在杯子上。
+      const c = this.cats().some(c => c.eye !== null ? c.eye : Math.abs(c.z - m.z) < KIND[c.id].far + 1.5 && (c.st === 'look' || c.st === 'stop' && c.t > (this.dumb ? 0 : 0.35)));
       this.froze = this.rideCup() || c;
       const d = Math.hypot(s.cup[0] - m.x, s.cup[1] - m.z);
       this.turnTo(Math.atan2(-(s.cup[0] - m.x), -(s.cup[1] - m.z))); this.turned = true;

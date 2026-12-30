@@ -33,11 +33,9 @@ export function parkCup(g, dt) {
   const { tray, m } = g;
   if (g.escape || g.haul) return null;
   if (tray.push) { tray.moving = false; tray.warn = 0; return 0; }
-  if (g.over || tray.ride < 16) { tray.parkAt = null; return null; }
-  if (tray.parkAt == null) {
-    if (tray.ride < 21 && (m.x > -.25 || Math.abs(m.z - TRAY.z) > .45)) return null;
-    tray.parkAt = tray.angle + aim(tray, m);
-  }
+  // 错过两回扯布的机会，还坐着不动，橘猫才来推。
+  if (g.over || tray.missed < 2 || tray.ride < 2.5) { tray.parkAt = null; return null; }
+  if (tray.parkAt == null) tray.parkAt = tray.angle + aim(tray, m);
   tray.glance = tray.exit = false;
   const left = tray.parkAt - tray.angle;
   const v = Math.min(.78, Math.sqrt(3.6 * Math.abs(left)));
@@ -86,7 +84,9 @@ function beat(p, dt, g) {
 function release(g, p, cat) {
   const { m, tray, cup } = g;
   tray.push = tray.parkAt = cat.cupPush = null;
+  tray.missed = 0; // 躲开了，再给两回机会
   if (g.over || g.win) return;
+  if (m.cup && tray.leg > 1) { tray.frame = 0; tray.back = true; } // 盘就近转回布旁边
   // 杯子已经被推离漆盘了。避免按 E 时按鼠的朝向把杯子放到桌外。
   if (!m.cup && !tray.parked && cup.x < edge + CUP.r) {
     cup.x = Math.max(m.x, edge + CUP.r);
@@ -114,7 +114,7 @@ export function pushCup(g, dt) {
     return;
   }
   let p = tray.push;
-  if (!p && (tray.parkAt == null || Math.abs(tray.parkAt - tray.angle) > .00001 || tray.ride < 16)) return;
+  if (!p && (tray.parkAt == null || Math.abs(tray.parkAt - tray.angle) > .00001)) return;
   const cat = g.cats.find(c => c.id === 'orange');
   if (p?.fall) {
     p.fall += dt;
@@ -130,12 +130,13 @@ export function pushCup(g, dt) {
     return;
   }
   if (!p) {
-    if (cat.bait || cat.st === 'aim' || cat.st === 'slap') return;
+    // 黑猫还在看就等它看完。两只不同时盯着。
+    if (cat.bait || cat.away > 0 || cat.st === 'aim' || cat.st === 'slap' || tray.lamp?.k !== 'off') return;
     const z = m.z - 1.85;
     const rest = z - 1.2;
     const wind = Math.max(.72, Math.abs(rest - cat.z) / 4.7);
     p = tray.push = cat.cupPush = { i: 0, t: -wind - lead[0], wind, start: cat.z, rest,
-      from: m.x, x: m.x, y: m.y, z: m.z };
+      from: m.x, x: m.x, y: m.y, z: m.z, gx: cat.gaze.x, gz: cat.gaze.z };
     cat.go('look');
     cat.alert = null; cat.sniffing = cat.can = false;
     cat.sus = cat.warned = cat.aimK = cat.v = 0;
@@ -147,6 +148,7 @@ export function pushCup(g, dt) {
   cat.look = Math.min(1, cat.look + dt / cat.K.rise);
   beat(p, dt, g);
   // 目光先离开，头再跟过去。光斑、瞳孔、歪头读的是同一个瞬间。
-  cat.gaze.x = p.x + (edge + 1.7 - p.x) * p.away;
-  cat.gaze.z = p.z + 2.96 * p.away;
+  const see = smooth((p.t + p.wind + lead[0]) / .45); // 从刚才看的东西那儿转过来
+  cat.gaze.x = p.gx + (p.x + (edge + 1.7 - p.x) * p.away - p.gx) * see;
+  cat.gaze.z = p.gz + (p.z + 2.96 * p.away - p.gz) * see;
 }

@@ -3,6 +3,7 @@
 import { rng } from './rng.js';
 import { TABLE, POT, BARE, EDGE, CANDLES, CUP } from './layout.js';
 import { TRAY } from './turntable.js';
+import { LOCK, TURN, until } from './cup_lights.js';
 import { SURF } from './world.js'; import { heads } from './mouse.js';
 import { watch, search, outlook, WIDE, WAKE, dizzy, furious } from './escape_hunt.js'; import { roofAt, veiled, SHED } from './escape_traps.js';
 const clamp = (x, a = 0, b = 1) => x < a ? a : x > b ? b : x, ease = t => { t = clamp(t); return t * t * (3 - 2 * t); };
@@ -35,8 +36,11 @@ export function sight(w, c, look, x, y, z, duck = 0, near = duck > 0 ? nearAt(c,
 
 // 给界面的「猫盯上你了」：level 0 没事，0.2 猫站住竖耳朵，0.4 抬头在扫，0.5–0.9 光斑照到你、越来越起疑，1 爪子要拍下来。cat 是最凶的那一只
 export function alertOf(g) {
-  let level = 0, cat = null; if (!g.over && !g.win && g.m.mode === 'play') for (const c of g.cats) { const d = Math.abs(c.z - g.m.z), a = c.st === 'aim' || c.st === 'slap' ? 1 : c.st === 'look' ? (c.warned > 0 || c.sus > 0.02 ? 0.5 + 0.4 * c.sus : d < c.K.far + 3 ? 0.4 : 0) : c.st === 'stop' && d < c.K.far + 3 ? 0.2 : 0; if (a > level) { level = a; cat = c; } } return { level, cat };
+  let level = 0, cat = null; if (!g.over && !g.win && g.m.mode === 'play') for (const c of g.cats) { const d = Math.abs(c.z - g.m.z), a = c.st === 'aim' || c.st === 'slap' ? 1 : c.cupPush ? c.cupPush.away > .5 ? 0 : .4 : c.lamp && c.lamp.k !== 'on' ? c.lamp.k === 'idle' ? 0 : .2 : c.st === 'look' ? (c.warned > 0 || c.sus > 0.02 ? 0.5 + 0.4 * c.sus : d < c.K.far + 3 ? 0.4 : 0) : c.st === 'stop' && d < c.K.far + 3 ? 0.2 : 0; if (a > level) { level = a; cat = c; } } return { level, cat };
 }
+
+// 顶杯坐转盘时，没轮到的猫看这些：桃塔边的高烛台、供盘里的点心、桌沿的茶盅、蒸笼。x 按猫那一侧算。
+const THINGS = [{ x: 3.9, z: -36.9, y: 2.3 }, { x: 5.15, z: -38.3, y: .6 }, { x: 6.18, z: -28.6, y: .9 }, { x: 3.9, z: -29.1, y: 1.3 }];
 
 // 出手时和落地后等猫巡到时都按落点选。出了爪、正吃东西的都不抢。
 const BAIT_RADIUS = 12, MEAL = [1, 1.8, 3];
@@ -428,34 +432,87 @@ export class Cat {
     Object.assign(this.hit,{x:from,y,z:fromZ});
     g.ev('meow',.83,this.side*6.5,1.6,this.z);g.spotted++;
   }
-  watchCup(dt, g) {
-    const m = g.m, e = eyeOf(this.side, this.look, this.z, this.dir, EYE);
-    const w = this.cupWatch ??= { seen: false, y: TRAY.y };
-    // 演的是看见一只瓷杯。只验杯肩这条线，判老鼠仍走 vis / sight，挡住便沿近侧盘沿找。
-    const y = m.y + CUP.h * 0.82;
-    const clear = this.look >= 0.85 && g.world.see(e[0], e[1], e[2], m.x, y, m.z);
-    const a = Math.sin(this.trayTime * 3.3 + this.side) * 0.46;
-    const dx = (clear ? m.x : TRAY.x + this.side * TRAY.r * Math.cos(a)) - this.gaze.x;
-    const dz = (clear ? m.z : TRAY.z + TRAY.r * Math.sin(a)) - this.gaze.z;
-    const dist = Math.hypot(dx, dz), f = Math.min(1, SNAPV * dt / (dist || 1));
+  // 顶着茶杯在转盘上：趴在桌沿不走，轮到了才看杯子，没轮到就忙自己的。轮到谁在 cup_lights.js 里排。
+  // lamp：{ k, t, act, at }。k：idle 忙别的，ear 竖耳朵，turn 转过来，on 看着杯子。at 是正在看的东西。
+  byTurns(dt, g, ev) {
+    const { m, tray } = g, q = tray.lamp, post = this.side > 0 ? -31.62 : -31.82;
+    this.alert = null; this.smell = this.sniffing = this.can = false; this.wait = 1.2;
+    if (Math.abs(this.z - post) > .32 || Math.abs(this.v) > 1.1 || !this.clear(this.z, -1)) {
+      this.lamp = this.cupWatch = null;
+      if (this.st !== 'walk') this.go('walk');
+      return this.takePost(dt, g, ev);
+    }
+    if (this.st !== 'look') {
+      if (this.look < .3) ev('cat_up', .5, this.side * 7, 0, this.z);
+      this.go('look'); this.slaps = this.lit = 0; this.lesson = false; this.warned = 0; this.cause = 'cup';
+    }
+    this.v = 0; this.dir = -1; this.look = Math.min(1, this.look + dt / this.K.rise);
+    const p = this.lamp ||= { k: 'idle', t: 9, n: this.side > 0 ? 1 : 0, act: null, at: null, ok: false, stop: false };
+    const k = q.k !== 'off' && q.who === this.id ? q.k : 'idle';
+    if (p.k !== k) {
+      p.k = k; p.t = 0; p.act = null; p.x = this.gaze.x; p.z = this.gaze.z;
+      if (k === 'idle') { p.at = null; p.ok = true; }
+      if (k === 'on') { this.lit = 0; this.how = { run: 0, walk: 0, still: 0, cup: 0, duck: 0 }; }
+    }
+    p.t += dt;
+    if (k === 'on') {
+      // 停住就只是一只杯子。看着它走，疑心才涨，涨满要半秒多。
+      const go = m.speed >= .12 || m.air, y = m.y + CUP.h * .82, e = eyeOf(this.side, 1, this.z, this.dir, EYE);
+      const seen = g.world.see(e[0], e[1], e[2], m.x, y, m.z) || sight(g.world, this, 1, m.x, m.y, m.z) > 0;
+      const dx = m.x - this.gaze.x, dz = m.z - this.gaze.z, d = Math.hypot(dx, dz), f = Math.min(1, SNAPV * dt / (d || 1));
+      this.gaze.x += dx * f; this.gaze.z += dz * f;
+      const w = this.cupWatch ||= {}; w.seen = seen; w.y = y; w.t = p.t; w.left = q.dur - q.t; w.still = !go;
+      this.can = go && seen;
+      if (this.can) { this.sus = Math.min(1, this.sus + dt / LOCK); this.lit += dt; this.how.cup += dt; }
+      else this.sus = Math.max(0, this.sus - dt * 1.1);
+      if (this.sus >= 1) {
+        this.lamp = null; this.go('aim'); this.sure = false;
+        this.aimT = Math.max(TUNE.aim * HANG[g.sec] / slow(g), FAIR[g.sec] - FALL - this.lit);
+        this.hit.x = m.x; this.hit.y = m.y; this.hit.z = m.z;
+        ev('meow', .8, this.side * 6.5, 1.6, this.z); g.spotted++;
+      }
+      return;
+    }
+    this.cupWatch = null; this.sus = Math.max(0, this.sus - dt * 1.1);
+    if (k === 'ear') return; // 只有耳朵先动，眼睛还在原来那样东西上
+    if (k === 'turn') {
+      const u = ease(p.t / TURN); this.gaze.x = p.x + (m.x - p.x) * u; this.gaze.z = p.z + (m.z - p.z) * u; return;
+    }
+    // 看一眼桌上别的东西，舔舔爪子或者打个哈欠，再看另一样。光斑离杯子够远，不会让人误会。
+    const far = o => Math.hypot(o.x * this.side - m.x, o.z - m.z);
+    const spare = until(tray, this);
+    if (p.stop !== tray.exit) { p.stop = tray.exit; p.ok ||= tray.exit; } // 盘一停，两只都有空
+    if (p.act && ((p.act.t += dt) >= p.act.d || spare < .05)) p.act = null;
+    if (!p.act && p.ok && this.look === 1 && p.t > .8 && spare > 2.4) {
+      // 两只不做一样的事
+      const twin = g.cats.find(c => c !== this)?.lamp?.act?.k, lick = twin ? twin !== 'lick' : p.n++ % 2 === 1;
+      p.ok = false; p.act = lick ? { k: 'lick', t: 0, d: 2.1 } : { k: 'yawn', t: 0, d: 1.7 };
+    }
+    if (!p.at || (p.hold -= dt) <= 0 || far(p.at) < 3.2) {
+      let best = -1, at = p.at;
+      for (const o of THINGS) {
+        // 转过去的路上也不扫过杯子
+        const x = o.x * this.side, dx = x - this.gaze.x, dz = o.z - this.gaze.z, u = clamp(((m.x - this.gaze.x) * dx + (m.z - this.gaze.z) * dz) / (dx * dx + dz * dz || 1));
+        const cross = u > .15 ? Math.hypot(this.gaze.x + dx * u - m.x, this.gaze.z + dz * u - m.z) : 9;
+        const v = Math.min(far(o), 4.6) * 1.5 + Math.min(cross, 2.6) * 1.6 + (o === p.at ? -1.5 : 0) + q.rnd() * .9;
+        if (v > best) { best = v; at = o; }
+      }
+      p.at = at; p.hold = 1.5 + q.rnd() * 1.3;
+    }
+    const tx = p.at.x * this.side + Math.sin(this.t * 1.9) * .16, tz = p.at.z + Math.cos(this.t * 1.3) * .16;
+    const dx = tx - this.gaze.x, dz = tz - this.gaze.z, d = Math.hypot(dx, dz), f = Math.min(1, (p.t < .5 ? SNAPV : 8.5) * dt / (d || 1));
     this.gaze.x += dx * f; this.gaze.z += dz * f;
-    w.seen = clear && dist < 0.5;
-    w.y = w.seen ? y : TRAY.y;
-    this.sniffing = this.can = false;
-    this.sus = Math.max(0, this.sus - dt * 1.1);
-    if (!this.sus && this.lit) { this.lit = 0; this.how = { run: 0, walk: 0, still: 0, cup: 0, duck: 0 }; }
   }
   step(dt, g, ev) {
     if (g.haul && this===g.cats[0]) { watch(g,dt); pursuit(g); }
     const K = this.K, m = g.m, live = m.mode === 'play' && !(m.ghost > 0), H = slow(g), EZ = easy(g); this.t += dt; if (this.away > 0) this.away -= dt; const gone = this.away > 0; if (gone) { this.alert = null; this.smell = false; } if (this.slapT >= 0) { this.slapT += dt; if (this.slapT > 1.2) this.slapT = -1; }
     const L = (a, b, r) => a + (b - a) * (1 - Math.exp(-dt * r));
-    // 一次上盘只演一次。点按走动、放下再顶起茶杯都不续时，走动时照常识破。
-    const ride = live && !gone && m.cup && !m.air && g.tray?.on && g.tray.ride > 0;
-    if (!live || !g.tray?.on) this.trayTime = 0;
-    else if (ride || this.trayTime) this.trayTime = (this.trayTime || 0) + dt;
-    if (!ride) this.cupWatch = null;
     if (this.cupPush || this.st === 'bonk') return;
     if (this.st === 'bait') return this.eat(dt, ev);
+    if (g.tray?.lamp && !g.win && !g.haul && live && !gone && (this.st === 'walk' || this.st === 'down' || this.st === 'stop' || this.st === 'look')) return this.byTurns(dt, g, ev);
+    if (this.lamp) { // 杯子放下了，或者下了这张桌：接着照平常的看法扫
+      this.lamp = this.cupWatch = null; if (this.st === 'look') { this.cause = 'patrol'; this.t = K.rise; this.dur = K.look; this.mid = { x: m.x, z: m.z, a: .4 }; }
+    }
     const table=g.tray && !g.escape && m.mode==='play' && m.z< -27.4;
     const guard=table && !m.cup && m.vz< -2.45 && !g.tray.glance && !g.cats.some(c=>c.bait);
     // 木盘的咯噔声暴露了入口，只有冲过盘边才会惊动刚拍过的猫。
@@ -475,7 +532,7 @@ export class Cat {
       if(Math.abs(this.z+31.7)>.32 || Math.abs(this.v)>1.1 || !this.clear(this.z,-1)){
         this.go('walk');return this.takePost(dt,g,ev);
       }
-      if(guard || ride || (live && !gone && m.cup && g.tray.on) || (live && !gone && m.z< BARE && !m.cup && !g.cats.some(c=>c.bait))) {
+      if(guard || (live && !gone && m.z< BARE && !m.cup && !g.cats.some(c=>c.bait))) {
         this.v=0;this.dir=-1;this.smell=.16;this.scent='bare';this.stop(ev,g);this.long=.12;
         this.alert={x:0,z:-30.6,why:'bare'};return;
       }
@@ -499,12 +556,6 @@ export class Cat {
       if (this.t >= this.long) { this.v = 0; this.go('look'); ev('cat_up', 0.8, this.side * 7, 0, this.z); this.sweep = this.rnd() < 0.5 ? 1 : -1; this.slaps = 0; this.sus = this.whiff = this.lit = this.nk = 0; this.dur = K.look + (this.lesson ? 0.8 : 0); this.how = { run: 0, walk: 0, still: 0, cup: 0, duck: 0 }; this.warned = 0; this.mid = this.alert ? { x: this.alert.x, z: this.alert.z, a: 0.45 } : { x: this.side * (TABLE.x - K.deep * 0.5), z: this.z, a: 1 }; const p = this.path(0); this.gaze.x = p[0]; this.gaze.z = p[1]; this.alert = null; }
     } else if (this.st === 'look') {
       this.look = Math.min(1, this.look + dt / K.rise * (this.lesson ? 0.5 : 1) * H); if (this.alert) { this.mid = { x: this.alert.x, z: this.alert.z, a: 0.4 }; this.alert = null; this.dur = Math.max(this.dur, this.t + 1.2); }
-      if (ride && Math.abs(this.z - TRAY.z) < K.far) {
-        // 木轴收住，两只猫先后放弃这杯茶。人若不动，可以等到眼光离开再下盘。
-        const stopped = g.tray.glance;
-        if (!stopped) return this.watchCup(dt, g);
-        if (this.cupWatch) { this.go('down'); ev('cat_down', 0.5, this.side * 7, 0, this.z); return; }
-      }
       const near = live ? this.near(m) : 0, vis = live ? this.vis(g) : 0, sniff = near > 0.5 && vis === 0 && this.whiff < WHIFF && this.inRange(m); if (sniff && Math.hypot(m.x - this.gaze.x, m.z - this.gaze.z) < 3) { this.whiff += dt; this.dur += dt; } /* 闻得到、可是挡严了：光斑找过来，在你旁边来回闻，多停一会儿，不算看见 */ this.sniffing = near > 0.5 && (sniff || vis > 0 || this.look < 0.85);
       const p = sniff ? [m.x + Math.sin(this.whiff * 11) * 1.4, m.z + Math.cos(this.whiff * 7) * 1.1] : this.path((this.t - K.rise) / this.dur), chase = vis > 0 && (near > 0.5 || this.sus > 0.25 && this.can || this.nose(m,g) || g.runT > 0.2 && !m.cup && !quiet(m)); /* 它睁着眼你还在跑：光斑直接扑过来 */ /* 起疑了，眼睛就跟着老鼠走；老鼠近得闻得到、就在鼻子底下、或者在光秃秃的空桌布上，目光马上转过去 */
       const tx = chase ? m.x : p[0], tz = chase ? m.z : p[1], dx = tx - this.gaze.x, dz = tz - this.gaze.z, d = Math.hypot(dx, dz), mv = Math.min(d, (chase || sniff ? d > SPOT_R * 0.7 ? SNAPV : 6.5 : 7.5) * dt); if (d > 1e-6) { this.gaze.x += dx / d * mv; this.gaze.z += dz / d * mv; }

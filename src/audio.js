@@ -398,7 +398,7 @@ export function createAudio(base = new URL('../assets/audio/', import.meta.url).
       plan = want; kept = null;
     }
     // 音量：标题很轻；被发现、掉命收住；猫的声音、提醒的鼓点响的时候让开
-    const look = !active || g.over || !g.cats ? 1 : g.cats.some(c => c.st === 'aim') ? .32 : g.m?.lit > .08 || !g.haul && !g.win && g.cats.some(c => c.st === 'stop' || c.st === 'look' && Math.abs(c.z - g.m.z) < 9) ? .62 : 1;
+    const look = !active || g.over || !g.cats ? 1 : g.cats.some(c => c.st === 'aim') ? .32 : g.m?.lit > .08 || !g.haul && !g.win && g.cats.some(c => c.st === 'stop' || c.st === 'look' && c.lamp?.k !== 'idle' && Math.abs(c.z - g.m.z) < 9) ? .62 : 1;
     const v = g.over ? 0 : (mode === 'title' ? TITLE_AIR : 1) * Math.min(look, t < hush ? .07 : t < dip ? .1 : t < shade ? .6 : 1);
     if (v !== airLevel) { const k = air.gain; k.cancelScheduledValues(t); k.setTargetAtTime(v, t, v < airLevel ? .006 : v > .4 && airLevel >= .5 ? .4 : airLevel ? .09 : .3); airLevel = v; }
     if (run?.k === 'chase') beatAt = run;

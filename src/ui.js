@@ -16,7 +16,7 @@ const css = globalThis.feastLoad?.css || new URL('./ui.css', import.meta.url).hr
 const NUM = ['一', '二', '三', '四', '五'], SEC = SECTIONS.map(s => [s.zh, s.en]);
 const FAIL = { swatted: ['被拍到了', 'Swatted'], cat: ['被发现了', 'Spotted'], trap: ['夹住了', 'Snapped'], basket: ['扣住了', 'Steamed'], soup: ['煮熟了', 'Boiled'], ball: ['粘上了', 'Rolled over'], fall: ['掉下去了', 'Overboard'] };
 // 教人玩的话。hide 按挡着的是什么说
-const TIP = { hide: ['躲到这后面', 'Hide back here'], bowl: ['躲到碗后面', 'Hide behind the bowl'], wood: ['躲到蒸笼后面', 'Hide behind the steamer'], food: ['躲到菜后面', 'Hide behind the food'], stay: ['就躲在这儿，别动', 'Stay right here'], seen: ['被光照到了', 'It sees you'], away: ['离猫远一点', 'Get away from the cat'], low: ['按住 C 躲', 'Hold C to hide'], ok: ['躲好了', 'Hidden'], cup: ['前面没处躲，顶上茶杯', 'Wear the cup for cover'], freeze: ['上盘后松手，搭一程', 'On the tray, let go and ride'] }, BY = { 1: 'bowl', 3: 'wood', 4: 'food' };
+const TIP = { hide: ['躲到这后面', 'Hide back here'], bowl: ['躲到碗后面', 'Hide behind the bowl'], wood: ['躲到蒸笼后面', 'Hide behind the steamer'], food: ['躲到菜后面', 'Hide behind the food'], stay: ['就躲在这儿，别动', 'Stay right here'], seen: ['被光照到了', 'It sees you'], away: ['离猫远一点', 'Get away from the cat'], low: ['按住 C 躲', 'Hold C to hide'], ok: ['躲好了', 'Hidden'], cup: ['前面没处躲，顶上茶杯', 'Wear the cup for cover'], freeze: ['上盘后松手，搭一程', 'On the tray, let go and ride'], pull: ['趁现在，去扯布', 'Now, pull the cloth'] }, BY = { 1: 'bowl', 3: 'wood', 4: 'food' };
 const kb = (k, zh, en) => `<span>${k.split('+').map(q => `<kbd>${q}</kbd>`).join('')}${zh} <i class="en">${en}</i></span>`, tc = (c, k, zh, en) => `<span><i class="tch ${c}">${k}</i>${zh} <i class="en">${en}</i></span>`;
 const HINT = {
   move: [kb('W+A+S+D', '走', 'Move') + kb('Shift', '跑', 'Run') + kb('空格', '跳', 'Jump') + kb('C', '躲', 'Hide') + kb('E', '拿', 'Grab'),
@@ -26,7 +26,7 @@ const HINT = {
   bank: [kb('E', '放进去', 'Drop'), tc('tap', '', '放进去', 'Drop')],
   duck: [kb('C', '按住躲', 'Hold to hide'), tc('zi', '躲', '按住', 'Hold to hide')],
   cup: [kb('E', '顶上茶杯', 'Wear the cup'), tc('zi', '顶', '顶上茶杯', 'Wear the cup')],
-  ribbon: [kb('E', '拉红绸', 'Pull the ribbon'), tc('zi', '拉', '拉红绸', 'Pull the ribbon')],
+  ribbon: [kb('E', '扯布', 'Pull the cloth'), tc('zi', '扯', '扯布', 'Pull the cloth')],
   hide: ['<span>躲到碗后面，猫就看不见 <i class="en">Hide behind the bowls</i></span>', 0]
 };
 const time = s => { const t = Math.round(s * 10); return t < 600 ? (t / 10).toFixed(1) : `${Math.floor(t / 600)}:${((t % 600) / 10).toFixed(1).padStart(4, '0')}`; };
@@ -195,7 +195,7 @@ export function makeUI(root) {
     hint(k, force = false) {
       if (feast.active && k !== feast.active) return;
       if (!k && first && !force) return;
-      if (k && (st.tip || el.classList.contains('lost') || el.classList.contains('cinematic'))) return;
+      if (k && (st.tip && (touch || st.tip !== 'pull') || el.classList.contains('lost') || el.classList.contains('cinematic'))) return;
       if (k === st.hk && k !== 'move' && !first) return;
       if (k === 'move') { if (!st.seen && !shut) api.playReady(); firstOn(); }
       else firstOff();
@@ -261,7 +261,7 @@ export function makeUI(root) {
         if (st.tip) { st.tip = ''; T.classList.remove('on'); }
         return;
       }
-      if (first || st.hk) api.hint('', true);
+      if (first || st.hk && (touch || o.k !== 'pull')) api.hint('', true); // 「趁现在」和底下的「E 扯布」一起亮；手机上按钮自己写着「扯」，只留这一句
       const key = o.ok ? 'ok' : o.seen ? 'seen' : o.k === 'hide' ? o.here ? 'stay' : BY[o.by] || 'hide' : o.k;
       const fresh = key !== st.tip || !st.tw;
       if (fresh) {

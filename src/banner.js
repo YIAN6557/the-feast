@@ -1,7 +1,7 @@
 // 每一关的大字什么时候出来：总共 1.3 秒，只在安全的时候出。前面近处有陷阱、猫站住竖耳朵或抬头，就等一等；
 // 等了 3.5 秒还不安全就不出了（左上角的小字一直有）；已经出来了又遇到危险，马上收。只有数学，main.js 拿去控制界面
 // 下半截是 Coach：教人玩。什么时候说哪一句、世界里哪里亮一圈，也只有数学；画在 main.js，字在 ui.js 的 TIP
-import { POT, RICE, BALL, BARE, TABLE, START } from './layout.js';
+import { POT, RICE, BALL, BARE, TABLE, START, GOAL } from './layout.js';
 import { eyeOf, sight } from './cats.js';
 export const SHOW = 1.3, WAIT = 3.5, FADE = 0.16; // 秒
 const NEAR = 14;
@@ -80,6 +80,13 @@ export class Coach {
   teach(g, dt) {
     const m = g.m, M = this.mem, c = this.cur;
     this.t += dt; this.rest = Math.max(0, this.rest - dt);
+    // 盘停在布旁边，两只猫都没看：每次都说「趁现在」。猫快回头了就收，走到一半也收。
+    const t = g.tray, now = !g.over && !g.win && m.cup && m.mode === 'play' && t?.exit && t.stay > .5 && t.lamp?.k === 'off' && !g.cats.some(q => q.st === 'aim' || q.st === 'slap');
+    if (now || c?.k === 'pull') {
+      if (!now) return this.shut();
+      if (c?.k === 'pull') return null;
+      this.cur = { k: 'pull', ok: false, x: GOAL.x, z: GOAL.z + GOAL.dish }; this.t = 0; return 'show';
+    }
     if (g.over || g.win || m.mode !== 'play' || g.near) {
       this.hidden.fill(0); this.movedCup = false;
       return c ? this.shut() : null;

@@ -62,6 +62,6 @@ export function makeReturnHUD(touching = () => false) {
     }
     title.classList.toggle('pull',!g.haul);
     title.innerHTML=g.haul?'回家 <i>Home</i> <b>'+(100-meters)+'%</b>':
-      (pad?'':'E · ')+'拉绸 <i>Pull</i>';
+      (pad?'扯布 <i>Pull</i>':'E · 扯布 <i>Pull the cloth</i>');
   };
 }

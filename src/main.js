@@ -8,7 +8,7 @@ import { titleCam } from './title_pose.js';
 import { failBoot, dismissBoot, fetchBytes, pausePrime } from './pre.js';
 import { makeLoot } from './loot.js';
 import { makeHop } from './reactions.js';
-import { LAYOUT_KEY, TITLE_CAT, START, RICE } from './layout.js'; import { Banner, SHOW, Coach } from './banner.js'; import { makeSee } from './seethru.js'; import { alertOf } from './cats.js'; import { pick as hintOf } from './hints.js';
+import { LAYOUT_KEY, TITLE_CAT, START, RICE, GOAL } from './layout.js'; import { Banner, SHOW, Coach } from './banner.js'; import { makeSee } from './seethru.js'; import { alertOf } from './cats.js'; import { pick as hintOf } from './hints.js';
 import { Game, DT, SPARE_T, WIN, helpOf } from './game.js';
 import { KEY } from './mouse.js';
 import { MouseView } from './view_mouse.js';
@@ -486,9 +486,11 @@ async function boot() {
   const touchOn = matchMedia('(pointer: coarse)').matches, tipV = new THREE.Vector3(), TALL = { hide: 1.05, cup: 1.05 }, tipNow = dt => {
     const c = !g.escape && mode === 'play' && !g.over && !g.win && !g.m.load && softT <= 0 /* 「还有几条命」的牌子收起来以后再教，两块字不叠在一起 */ ? coach.cur : null, at = c && c.x !== undefined; // 快碰到教学物时立即撤圈，避免透过小鼠。
     const near = at && Math.hypot(g.m.x - c.x, g.m.z - c.z) < 1.18;
-    ring.step(dt, at && !near ? [c.x, Math.max(0, g.world.ground(c.x, c.z, 0.3, 0.3).h), c.z] : null, c?.ok ? [0.72, 1, 0.34] : [1, 0.72, 0.28]); if (near || !c) ring.g.visible = false;
+    ring.step(dt, at && !near && c.k !== 'pull' ? [c.x, Math.max(0, g.world.ground(c.x, c.z, 0.3, 0.3).h), c.z] : null, c?.ok ? [0.72, 1, 0.34] : [1, 0.72, 0.28]); if (near || !c) ring.g.visible = false;
     if (!c) { ui.tip?.(null); return; }
     const W = canvas.clientWidth, H = canvas.clientHeight; let x = W / 2, y = H * 0.3, turn = null; if (at) { tipV.set(c.x, c.k === 'hide' && c.z > g.m.z - 0.3 && !c.ok ? 0.2 : TALL[c.k], c.z).project(cam); /* 藏身处在老鼠身后，话写低一点，别盖住老鼠 */ const back = tipV.z > 1, X = back ? -tipV.x : tipV.x, Y = back ? -1 : tipV.y, low = touchOn ? 0.62 : 0.9, off = back || Math.abs(X) > 0.94 || Y < 1 - 2 * low || Y > 0.72; x = (X * 0.5 + 0.5) * W; y = (0.5 - Y * 0.5) * H; const x1 = clamp(x, W * 0.06, W * 0.94), y1 = clamp(y, H * 0.24, H * low); turn = off ? Math.atan2(x - x1, y - y1 || (back ? 1 : 0.001)) * -180 / Math.PI : 0; x = x1; y = y1; }
+    // 「趁现在」写在桃塔的盘沿上，箭头指着布，不挡杯子、猫和布；布在画面外就贴着边指过去
+    if (c.k === 'pull') { tipV.set(GOAL.x, GOAL.h + .1, GOAL.z + GOAL.dish * .6).project(cam); if (tipV.z < 1 && Math.abs(tipV.x) < .8) { x = (tipV.x * .5 + .5) * W; y = clamp((.5 - tipV.y * .5) * H, H * .1, H * .5); turn = 0; } ui.tip?.({ k: 'pull', x, y, turn }); return; }
     const M = mv.o.position; tipV.set(M.x, M.y + 0.66, M.z).project(cam); const mt0 = tipV.y, mx = tipV.x; tipV.set(M.x, M.y, M.z).project(cam); const h2 = (mt0 - tipV.y) * H * 0.23, X0 = (mx * 0.5 + 0.5) * W; if (c.low || c.k === 'away') { x = X0; y = (0.5 - mt0 * 0.5) * H - 6; } // 老鼠在画面里占哪一块：话别盖住它
     ui.tip?.({ m: [X0 - h2, X0 + h2, (0.5 - mt0 * 0.5) * H, (0.5 - tipV.y * 0.5) * H], k: c.low ? 'low' : c.k, by: c.by, ok: c.ok, seen: c.k === 'hide' && g.t - tipSeen < 1.3, here: at && Math.hypot(c.x - g.m.x, c.z - g.m.z) < 0.45, x, y, turn });
   };
@@ -520,7 +522,7 @@ async function boot() {
       touch?.prepare(g.win.t >= WIN.stop-.85);
       touch?.action?.(g.snacks.bag.length ? 'throw' : null);
     } else touch?.action?.(g.action);
-    if (g.escape || g.over || g.win || softT > 0 || coach.cur) { hintT = 0; ui.hint('', true); }
+    if (g.escape || g.over || g.win || softT > 0 || coach.cur && coach.cur.k !== 'pull') { hintT = 0; ui.hint('', true); }
     else if (g.near || coach.duck || hintT <= 0) { hintT = 0; ui.hint(g.near || (coach.duck && !g.m.load ? 'duck' : '')); }
     { const b = ban.step(g, DT); if (ban.sec !== sec) { const first = sec < 0 && tried > 0; sec = ban.sec; ui.section(sec); if (first) ban.want = 0; big?.classList.remove('go'); } if (b === 'show' && !g.escape) bigGo(); else if (b === 'hide') bigCut(); } ui.noise(Math.max(g.loud, g.dash > 0.25 && !g.over ? 0.12 : 0), g.loud > 0); /* 一直跑，格子先亮一格：再跑就要出声了 */
     {
@@ -551,7 +553,7 @@ async function boot() {
         const icon = phase + (cat.id === 'black' ? 8 : 0);
         if (mealEdge.get(cat.bait) < 0) leftMeal = icon; else rightMeal = icon;
       }
-      ui.alert?.(a.level, side, c?.st, c?.cause, screenSide, !!c?.sniffing, leftMeal | (rightMeal << 4));
+      ui.alert?.(a.level, side, c?.lamp && c.lamp.k !== 'on' && !c.cupPush ? 'stop' : c?.st, c?.lamp ? 'cup' : c?.cause, /* 耳朵动了是「听」，目光落上杯子才是「看」 */ screenSide, !!c?.sniffing, leftMeal | (rightMeal << 4));
     }
     if(g.escape && g.finish){
       if(!wasFinish){clearInput();ui.cinematic?.(true);touch?.show?.(false);bigCut();}
@@ -578,7 +580,7 @@ async function boot() {
     // 掉一条命：最后 0.1 秒暗一下，放回去再亮起来；红印多留 1 秒，边跑边看得完
     if (g.over?.spare && was && g.over.t > SPARE_T - 0.12 && was.t - DT <= SPARE_T - 0.12) dark(1, 0.1); if (g.backs !== b0) { dark(1, 0); requestAnimationFrame(() => dark(0, 0.26)); softT = 1; ban = Object.assign(new Banner(), { sec: ban.sec }); } if (softT > 0 && (softT -= DT) <= 0) ui.fail(null);
     if(g.escape && g.over && g.done){
-      clearInput();ui.over?.({zh:'再拉一次，接着逃',en:'Pull the silk to try again',best:Math.round(g.progress*100)});
+      clearInput();ui.over?.({zh:'再扯一次布，接着逃',en:'Pull the cloth to try again',best:Math.round(g.progress*100)});
       setMode('over');
     } else if (g.over && g.done) { const h = hintOf(g.deaths, told); told = [...told, h.id].slice(-3); store.set('hints', told); clearInput(); ui.over?.({ ...h, best }); setMode('over'); } // 死的那一下播完：弹牌子，停住等人
     if (w0 && g.haul && !g.win) {
